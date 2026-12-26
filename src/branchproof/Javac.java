@@ -89,7 +89,9 @@ final class Javac {
             // For a missing library javac picks one of two wordings depending on which files it has loaded so far.
             Matcher lib = MISSING.matcher(msg);
             String key = lib.find() ? "compiler.err.doesnt.exist|package " + lib.group(1) + " does not exist" : d.getCode() + "|" + msg;
-            out.add(new Issue(Issue.Kind.COMPILE, path + "|" + key, msg.lines().findFirst().orElse(""),
+            // Use the file name, not the path: when one branch moves a file, its old errors move with it.
+            String file = path.substring(path.lastIndexOf('/') + 1);
+            out.add(new Issue(Issue.Kind.COMPILE, file + "|" + key, msg.lines().findFirst().orElse(""),
                     msg, List.of(new Issue.Loc(path, Math.max(0, d.getLineNumber())))));
         };
         var fm = new ForwardingJavaFileManager<>(managers.get()) {

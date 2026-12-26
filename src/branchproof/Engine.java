@@ -122,15 +122,16 @@ final class Engine {
             String x = base.java.get(p), y = solo.java.get(p);
             Facts fx = x == null ? null : javac.facts(x), fy = y == null ? null : javac.facts(y);
             if (fx != null && fy != null && fx.api.equals(fy.api)) continue;
-            if (fx != null) names.addAll(fx.declares);
-            if (fy != null) names.addAll(fy.declares);
+            if (fx != null) names.addAll(fx.topLevel);
+            if (fy != null) names.addAll(fy.topLevel);
         }
         return names;
     }
 
     /**
      * Files of the merged tree whose meaning can change because these types changed shape. Shapes refer to other
-     * shapes, so names are followed transitively; method bodies are only looked at on the last hop.
+     * shapes, so names are followed transitively; method bodies are only looked at on the last hop. Top-level names
+     * are enough: code that uses a nested type must also mention its outer type, or a subtype that does.
      */
     private Set<String> affected(Set<String> shapes, Snap... trees) {
         if (shapes.isEmpty()) return Set.of();
@@ -142,7 +143,7 @@ final class Engine {
             for (Iterator<String> it = oids.iterator(); it.hasNext(); ) {
                 Facts f = javac.facts(it.next());
                 if (Collections.disjoint(names, f.apiTokens)) continue;
-                grew |= names.addAll(f.declares);
+                grew |= names.addAll(f.topLevel);
                 it.remove();
             }
         }

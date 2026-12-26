@@ -100,6 +100,9 @@ public final class Tests {
         expect("return type reached through a call chain", "COMPILE",
                 files(C + "A.java", cls("", "class A { B b() { return null; } }"), C + "B.java", cls("", "class B { int v; }")),
                 files(C + "B.java", cls("", "class B { int w; }")), files(C + "Use.java", cls("", "class Use { int x = new A().b().v; }")));
+        expect("nested type reached through a subclass", "COMPILE",
+                files(C + "Out.java", cls("", "class Out { static class In { int v; } }"), C + "Sub.java", cls("", "class Sub extends Out { }")),
+                files(C + "Out.java", cls("", "class Out { static class In { int w; } }")), files(C + "Use.java", cls("", "class Use extends Sub { int m(In i) { return i.v; } }")));
         expect("moved to another package vs new use", "COMPILE", files(C + "Svc.java", svc, C + "Stay.java", cls("", "class Stay { }"), C + "Stay2.java", cls("", "class Stay2 { }")),
                 files(C + "Svc.java", null, "src/main/java/b/Svc.java", svc.replace("package a", "package b")), files(C + "Use.java", cls("", "class Use { Svc s; }")));
         String two = cls("", "class T {\n int m() {\n  int a = 1;\n  int k = 0;\n  int l = 0;\n  int z = 0;\n  int y = 0;\n  return k + l;\n }\n}");
@@ -112,6 +115,12 @@ public final class Tests {
         expect("git conflict", "TEXT", files(C + "Svc.java", svc), files(C + "Svc.java", svc.replace("return i", "return 1")), files(C + "Svc.java", svc.replace("return i", "return 2")));
         expect("unknown libraries do not cause noise", "", files(C + "Svc.java", svc),
                 files(C + "P.java", cls("import lib.X;", "class P { X x; void m() { x.go(); } }")), files(C + "Q.java", cls("import lib.X;", "class Q extends X { @Override public void z() { } }")));
+        String repo = cls("import lib.Query;", "interface Repo {\n  @Query int a();\n\n  int x1();\n  int x2();\n  int x3();\n  int x4();\n}");
+        expect("file moved by one branch, edited by the other", "", files("m1/" + C + "Repo.java", repo, "m1/" + C + "Svc.java", svc),
+                files("m1/" + C + "Repo.java", null, "m2/" + C + "Repo.java", repo), files("m1/" + C + "Repo.java", repo.replace("int x4();", "int x4();\n  @Query int b();")));
+        expect("moved file still reports real breakage", "COMPILE", files("m1/" + C + "Repo.java", repo, "m1/" + C + "Svc.java", svc),
+                files("m1/" + C + "Repo.java", null, "m2/" + C + "Repo.java", repo, "m1/" + C + "Svc.java", svc.replace("get(", "fetch(")),
+                files("m1/" + C + "Repo.java", repo.replace("int x4();", "int x4();\n  int Z = new Svc().get(1);")));
         expect("text that looks like comments", "", files(C + "S.java", cls("", "class S { String u = \"http://x/*\"; }")),
                 files(C + "S.java", cls("", "class S { String u = \"http://y/*\"; }")), files(C + "Use.java", cls("", "class Use { String s = new S().u; }")));
 
