@@ -1,0 +1,86 @@
+# branchproof
+
+**Finds branches that merge cleanly but break together.** For Java and Spring.
+
+[한국어](README.ko.md)
+
+Ten coding agents, ten branches, all green. Git merges every one of them. Then `main` does not compile, or it compiles and Spring dies on startup. Branchproof tells you before you merge which branches work together, in what order to land them, and what to fix in the rest.
+
+```
+$ branchproof 'agent/*'
+
+SAFE TOGETHER, merge in this order
+  1. agent/docs
+  2. agent/invoices
+  ...
+HELD agent/toss-pay  (with agent/subscriptions)
+  [boot] SubscriptionService injects one PayGateway, but 2 beans match
+```
+
+## Try it
+
+Needs a JDK 17+ and git 2.38+. There are no other dependencies.
+
+```
+./build.sh
+./demo.sh                                  # nine branches, git merges all of them
+./branchproof -C demo-shop --html report.html
+```
+
+## Use it
+
+```
+branchproof                        # every unmerged local branch
+branchproof 'agent/*' --base main  # some branches
+branchproof --worktrees            # live worktrees, uncommitted work included
+branchproof --prompts fixes/       # one fix instruction per held branch, for a coding agent
+branchproof --json -               # for scripts; exit code is 1 when anything is held
+```
+
+Branchproof works without your libraries, but sees more with them:
+
+```
+mvn dependency:build-classpath -Dmdep.outputFile=cp.txt
+branchproof --classpath @cp.txt
+```
+
+It never writes to your repository. Virtual merges live in a temporary object store.
+
+## What it finds
+
+| When it breaks | What |
+|---|---|
+| compile | anything `javac` rejects in the combination and in neither branch alone |
+| boot | duplicate routes, component names, `@Bean` names, JPA entity names, Flyway versions; injection that became ambiguous |
+| request | routes that differ only in variable names, such as `/orders/{id}` and `/orders/{orderId}` |
+| merge | ordinary git conflicts |
+
+## How it works
+
+A combination is broken if it has an issue that none of its parts has. Branchproof merges every pair in memory, runs the real Java compiler on it and subtracts what each branch already reports alone. Missing libraries and old errors cancel out.
+
+It compiles only files that both branches can reach, following type names through signatures. Partial builds are only a filter: before reporting a compile conflict it confirms with complete builds. It then picks the largest compatible set of branches and checks that set as a whole, which catches conflicts that need three branches.
+
+## Measured
+
+| Test | Result |
+|---|---|
+| Rename a method in one branch, copy a class in the other (commons-lang, 80 cases). Truth: a separate `javac` run | 32 of 32 broken merges found, 0 false alarms |
+| 62 real merge commits from gson, commons-lang and spring-petclinic-rest | 0 false alarms; same compile verdict as a complete rebuild every time |
+| Build and start the demo shop on Spring Boot 3.5.7 in 15 combinations (`./verify-boot.sh`) | all 15 behaved as predicted: 4 broken pairs failed, 9 single branches, the base and the safe set started |
+| Unit cases (`./test.sh`) | 31 of 31 |
+
+The 80 cases use one kind of change. They are not a detection rate for all real-world conflicts. Reproduce with `test/branchproof/Bench.java`.
+
+## Limits
+
+- Boot and request rules read source code. Flyway versions, ambiguous injection and routes that differ in variable names were confirmed on a running Spring Boot 3.5.7 application, one case each. Identical routes and duplicate component, `@Bean` and entity names have not been.
+- Changes in behaviour that still compile and start are not detected. Keep your tests.
+- Annotation processors do not run, so errors that involve generated code (Lombok, MapStruct) can be missed.
+- Routes built from constants, and beans shared between modules, are not checked.
+- Kotlin is not supported.
+- Every run starts with a complete build of the base. For commons-lang on 2 cores, one branch takes about 7 s with `--no-tests`, and about 25 s with tests when JUnit is not on the classpath.
+
+## License
+
+Apache License 2.0. See [LICENSE](LICENSE).

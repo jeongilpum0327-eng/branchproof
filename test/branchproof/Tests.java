@@ -1,0 +1,174 @@
+package branchproof;
+
+import java.io.IOException;
+import java.nio.file.*;
+import java.util.*;
+
+/** Self-contained tests: each case is a tiny repository with a base and two branches. No test framework needed. */
+public final class Tests {
+    private static final String C = "src/main/java/a/";
+    private static int run, failed;
+
+    private static String cls(String imports, String body) { return "package a;\n" + imports + "\n" + body + "\n"; }
+
+    private static Map<String, String> files(String... kv) {
+        Map<String, String> m = new LinkedHashMap<>();
+        for (int i = 0; i < kv.length; i += 2) m.put(kv[i], kv[i + 1]);
+        return m;
+    }
+
+    private static void git(Path d, String... a) throws IOException {
+        List<String> c = new ArrayList<>(List.of("git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"));
+        c.addAll(List.of(a));
+        try {
+            Process p = new ProcessBuilder(c).directory(d.toFile()).redirectErrorStream(true).start();
+            String out = new String(p.getInputStream().readAllBytes());
+            if (p.waitFor() != 0) throw new IOException(c + ": " + out);
+        } catch (InterruptedException e) { throw new IOException(e); }
+    }
+
+    private static void put(Path d, Map<String, String> f) throws IOException {
+        for (var e : f.entrySet()) {
+            Path p = d.resolve(e.getKey());
+            if (e.getValue() == null) { Files.delete(p); continue; }
+            Files.createDirectories(p.getParent());
+            Files.writeString(p, e.getValue());
+        }
+    }
+
+    @SafeVarargs
+    private static Engine.Outcome outcome(Map<String, String> base, Map<String, String>... branches) throws IOException {
+        Path d = Files.createTempDirectory("branchproof-test");
+        git(d, "init", "-q", "-b", "main");
+        put(d, base);
+        git(d, "add", "-A"); git(d, "commit", "-q", "-m", "base");
+        for (int i = 0; i < branches.length; i++) {
+            git(d, "checkout", "-q", "-b", "b" + i, "main");
+            put(d, branches[i]);
+            git(d, "add", "-A"); git(d, "commit", "-q", "-m", "b" + i);
+        }
+        try (Git g = new Git(d)) {
+            Engine e = new Engine(g, new Javac(g, "/none", null), 2, true);
+            List<Engine.Branch> bs = new ArrayList<>();
+            for (int i = 0; i < branches.length; i++) bs.add(new Engine.Branch("b" + i, g.commit("b" + i)));
+            Engine.Outcome o = e.run("main", g.commit("main"), bs);
+            for (Engine.Pair p : o.pairs()) {
+                Set<String> fast = new TreeSet<>(), slow = new TreeSet<>();
+                for (Issue i : p.issues()) if (i.kind() == Issue.Kind.COMPILE || i.kind() == Issue.Kind.TEXT) fast.add(i.key());
+                for (Issue i : e.bruteForce(o.baseSnap(), bs.get(p.a()), bs.get(p.b()))) slow.add(i.key());
+                if (!fast.equals(slow)) throw new AssertionError("incremental " + fast + " but full " + slow);
+            }
+            new Report(o, e, g).text(); new Report(o, e, g).json(); new Report(o, e, g).html();
+            return o;
+        }
+    }
+
+    private static void expect(String what, String kinds, Map<String, String> base, Map<String, String> a, Map<String, String> b) {
+        check(what, () -> {
+            Engine.Outcome o = outcome(base, a, b);
+            for (Engine.Branch x : o.branches()) if (!x.alone.isEmpty()) return "branch " + x.name + " broken alone: " + x.alone;
+            Set<String> got = new TreeSet<>();
+            for (Engine.Pair p : o.pairs()) for (Issue i : p.issues()) got.add(i.kind().name());
+            return String.join(",", got).equals(kinds) ? null : "expected [" + kinds + "] got " + got;
+        });
+    }
+
+    private interface Case { String go() throws Exception; }
+    private static void check(String what, Case c) {
+        run++;
+        String r;
+        try { r = c.go(); } catch (Throwable t) { r = t.toString(); }
+        if (r != null) failed++;
+        System.out.println((r == null ? "ok    " : "FAIL  ") + what + (r == null ? "" : ": " + r));
+    }
+
+    public static void main(String[] x) {
+        String svc = cls("", "public class Svc { public int get(int i) { return i; } }");
+        String st = "import org.springframework.stereotype.*; import org.springframework.web.bind.annotation.*; import org.springframework.context.annotation.*; import jakarta.persistence.*;";
+
+        expect("rename vs new caller", "COMPILE", files(C + "Svc.java", svc),
+                files(C + "Svc.java", svc.replace("get(", "fetch(")), files(C + "Use.java", cls("", "class Use { int x = new Svc().get(1); }")));
+        expect("rename vs unrelated new class", "", files(C + "Svc.java", svc),
+                files(C + "Svc.java", svc.replace("get(", "fetch(")), files(C + "Other.java", cls("", "class Other { int x = 1; }")));
+        expect("new caller inside an existing method body", "COMPILE", files(C + "Svc.java", svc, C + "Use.java", cls("", "class Use { int m() { return 0; } }")),
+                files(C + "Svc.java", svc.replace("get(", "fetch(")), files(C + "Use.java", cls("", "class Use { int m() { return new Svc().get(1); } }")));
+        expect("new abstract method vs new implementation", "COMPILE", files(C + "I.java", cls("", "interface I { void a(); }")),
+                files(C + "I.java", cls("", "interface I { void a(); void b(); }")), files(C + "Impl.java", cls("", "class Impl implements I { public void a() { } }")));
+        expect("untouched file broken only by both sides", "COMPILE",
+                files(C + "I.java", cls("", "interface I { }"), C + "Base.java", cls("", "class Base { public void m() { } }"), C + "Mid.java", cls("", "class Mid extends Base implements I { }")),
+                files(C + "I.java", cls("", "interface I { void m(); }")), files(C + "Base.java", cls("", "class Base { }")));
+        expect("return type reached through a call chain", "COMPILE",
+                files(C + "A.java", cls("", "class A { B b() { return null; } }"), C + "B.java", cls("", "class B { int v; }")),
+                files(C + "B.java", cls("", "class B { int w; }")), files(C + "Use.java", cls("", "class Use { int x = new A().b().v; }")));
+        expect("moved to another package vs new use", "COMPILE", files(C + "Svc.java", svc, C + "Stay.java", cls("", "class Stay { }"), C + "Stay2.java", cls("", "class Stay2 { }")),
+                files(C + "Svc.java", null, "src/main/java/b/Svc.java", svc.replace("package a", "package b")), files(C + "Use.java", cls("", "class Use { Svc s; }")));
+        String two = cls("", "class T {\n int m() {\n  int a = 1;\n  int k = 0;\n  int l = 0;\n  int z = 0;\n  int y = 0;\n  return k + l;\n }\n}");
+        expect("local variable removed vs used, same method", "COMPILE", files(C + "T.java", two),
+                files(C + "T.java", two.replace("  int a = 1;\n", "")), files(C + "T.java", two.replace("return k + l", "return k + l + a")));
+        expect("same new class in both, different modules of text", "COMPILE", files(C + "Svc.java", svc),
+                files(C + "N1.java", cls("", "class N1 { } class Helper { }")), files(C + "N2.java", cls("", "class N2 { } class Helper { }")));
+        expect("secondary top-level class is still found", "", files(C + "Svc.java", svc, C + "Two.java", cls("", "class Two { } class Hidden { int h; }")),
+                files(C + "Svc.java", svc.replace("get(", "fetch(")), files(C + "Use.java", cls("", "class Use { int x = new Hidden().h; }")));
+        expect("git conflict", "TEXT", files(C + "Svc.java", svc), files(C + "Svc.java", svc.replace("return i", "return 1")), files(C + "Svc.java", svc.replace("return i", "return 2")));
+        expect("unknown libraries do not cause noise", "", files(C + "Svc.java", svc),
+                files(C + "P.java", cls("import lib.X;", "class P { X x; void m() { x.go(); } }")), files(C + "Q.java", cls("import lib.X;", "class Q extends X { @Override public void z() { } }")));
+        expect("text that looks like comments", "", files(C + "S.java", cls("", "class S { String u = \"http://x/*\"; }")),
+                files(C + "S.java", cls("", "class S { String u = \"http://y/*\"; }")), files(C + "Use.java", cls("", "class Use { String s = new S().u; }")));
+
+        expect("same route", "ENDPOINT", files(C + "Svc.java", svc),
+                files(C + "R1.java", cls(st, "@RestController class R1 { @GetMapping(\"/x\") String a() { return \"\"; } }")),
+                files(C + "R2.java", cls(st, "@RestController @RequestMapping(\"x/\") class R2 { @GetMapping String a() { return \"\"; } }")));
+        expect("same route, other variable name", "ENDPOINT_AMBIGUOUS", files(C + "Svc.java", svc),
+                files(C + "R1.java", cls(st, "@RestController class R1 { @GetMapping(\"/x/{id}\") String a() { return \"\"; } }")),
+                files(C + "R2.java", cls(st, "@RestController @RequestMapping(\"/x\") class R2 { @GetMapping(\"/{key}\") String a() { return \"\"; } }")));
+        expect("same path, other verb or media type", "", files(C + "Svc.java", svc),
+                files(C + "R1.java", cls(st, "@RestController class R1 { @GetMapping(\"/x\") String a() { return \"\"; } @GetMapping(value=\"/y\", produces=\"a/b\") String b() { return \"\"; } }")),
+                files(C + "R2.java", cls(st, "@RestController class R2 { @PostMapping(\"/x\") String a() { return \"\"; } @GetMapping(value=\"/y\", produces=\"c/d\") String b() { return \"\"; } }")));
+        expect("same component name, other package", "BEAN_NAME", files(C + "Svc.java", svc),
+                files("src/main/java/a/p/Mailer.java", "package a.p; " + st + " @Component public class Mailer { }"), files("src/main/java/a/q/Mailer.java", "package a.q; " + st + " @Service public class Mailer { }"));
+        expect("same component name behind profiles", "", files(C + "Svc.java", svc),
+                files("src/main/java/a/p/Mailer.java", "package a.p; " + st + " @Profile(\"x\") @Component public class Mailer { }"), files("src/main/java/a/q/Mailer.java", "package a.q; " + st + " @Profile(\"y\") @Service public class Mailer { }"));
+        String cfg = "@Configuration class %s { @Bean Svc clock() { return null; } }";
+        expect("same @Bean name", "BEAN_NAME", files(C + "Svc.java", svc), files(C + "C1.java", cls(st, cfg.formatted("C1"))), files(C + "C2.java", cls(st, cfg.formatted("C2"))));
+        expect("same @Bean name, overriding allowed", "", files(C + "Svc.java", svc, "src/main/resources/application.yml", "spring:\n  main:\n    allow-bean-definition-overriding: true\n"),
+                files(C + "C1.java", cls(st, cfg.formatted("C1"))), files(C + "C2.java", cls(st, cfg.formatted("C2"))));
+        expect("same entity name", "ENTITY", files(C + "Svc.java", svc),
+                files("src/main/java/a/p/Tag.java", "package a.p; " + st + " @Entity public class Tag { }"), files("src/main/java/a/q/Tag.java", "package a.q; " + st + " @Entity public class Tag { }"));
+
+        Map<String, String> pay = files(C + "Pay.java", cls("", "interface Pay { }"), C + "Kakao.java", cls(st, "@Component class Kakao implements Pay { }"));
+        Map<String, String> toss = files(C + "Toss.java", cls(st, "@Component class Toss implements Pay { }"));
+        String user = "@Service class U { U(Pay %s) { } }";
+        expect("second implementation vs new injection", "INJECTION", pay, toss, files(C + "U.java", cls(st, user.formatted("pay"))));
+        expect("injection picks a bean by parameter name", "", pay, toss, files(C + "U.java", cls(st, user.formatted("kakao"))));
+        expect("second implementation is @Primary", "", pay, files(C + "Toss.java", cls(st, "@Primary @Component class Toss implements Pay { }")), files(C + "U.java", cls(st, user.formatted("pay"))));
+        expect("injection of all implementations", "", pay, toss, files(C + "U.java", cls("import java.util.*;" + st, "@Service class U { U(List<Pay> pay) { } }")));
+
+        String m = "src/main/resources/db/migration/";
+        expect("same migration version", "MIGRATION", files(C + "Svc.java", svc), files(m + "V2__a.sql", "a"), files(m + "V2_0__b.sql", "b"));
+        expect("different migration versions", "", files(C + "Svc.java", svc), files(m + "V2__a.sql", "a"), files(m + "V3__b.sql", "b"));
+
+        check("three-way conflict that no pair shows", () -> {
+            Engine.Outcome o = outcome(
+                    files(C + "I.java", cls("", "interface I { }"), C + "B.java", cls("", "class B { public void m() { } }"), C + "D.java", cls("", "class D { public void m() { } }"), C + "X.java", cls("", "class X extends B { }")),
+                    files(C + "I.java", cls("", "interface I { void m(); }")),
+                    files(C + "X.java", cls("", "class X extends B implements I { }")),
+                    files(C + "B.java", cls("", "class B { }")));
+            for (Engine.Pair p : o.pairs()) if (!p.issues().isEmpty()) return "pair already conflicts: " + p.issues();
+            return o.train().size() == 2 && o.held().size() == 1 ? null : "train " + o.train() + " held " + o.held();
+        });
+        check("migrations are ordered by version", () -> {
+            Engine.Outcome o = outcome(files("README.md", "x"), files(m + "V10__a.sql", "a"), files(m + "V9__b.sql", "b"), files("x.txt", "x"));
+            return o.train().equals(List.of(2, 1, 0)) ? null : "order " + o.train();
+        });
+        check("branch that breaks the build alone is excluded", () -> {
+            Engine.Outcome o = outcome(files(C + "Svc.java", svc), files(C + "Bad.java", cls("", "class Bad { int x = \"\"; }")), files("x.txt", "x"));
+            return o.branches().get(0).alone.size() == 1 && o.train().equals(List.of(1)) ? null : "train " + o.train();
+        });
+        check("a misspelled JDK package is an error, not a missing library", () -> {
+            Engine.Outcome o = outcome(files(C + "Svc.java", svc), files(C + "Bad.java", cls("import java.utl.List;", "class Bad { }")));
+            return o.branches().get(0).alone.size() == 1 ? null : "alone " + o.branches().get(0).alone;
+        });
+        System.out.println(run - failed + "/" + run + " passed");
+        System.exit(failed == 0 ? 0 : 1);
+    }
+}

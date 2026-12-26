@@ -1,0 +1,147 @@
+package branchproof;
+
+import java.io.IOException;
+import java.nio.file.*;
+import java.util.*;
+
+public final class Main {
+    static final String VERSION = "0.1.0";
+    private static final String HELP = """
+            branchproof %s - find branches that merge cleanly but break together
+
+            usage: branchproof [options] [branch or glob ...]
+              With no branches, every local branch not yet merged into the base is checked.
+
+              -C <dir>            repository (default: current directory)
+              --base <ref>        branch everything lands on (default: main or master)
+              --worktrees         check every git worktree as it is now, uncommitted work included
+              --classpath <cp>    library jars, or @file containing them (finds more, see README)
+              --source <n>        Java language level (default: that of the running JDK)
+              --no-tests          ignore src/test (faster, useful without a full classpath)
+              --html <file>       write a report page
+              --json <file>       write machine-readable results ("-" for stdout)
+              --prompts <dir>     write one fix instruction per held branch, ready for a coding agent
+              --threads <n>       parallel checks (default: number of CPUs)
+
+            exit code: 0 all branches work together, 1 something is held back, 2 could not run
+            """.formatted(VERSION);
+
+    public static void main(String[] argv) {
+        int code;
+        try {
+            code = run(argv);
+        } catch (UserError e) {
+            System.err.println("branchproof: " + e.getMessage());
+            code = 2;
+        } catch (IOException | RuntimeException e) {
+            System.err.println("branchproof: internal error, please report this");
+            e.printStackTrace();
+            code = 2;
+        }
+        System.exit(code);
+    }
+
+    private static int run(String[] argv) throws IOException {
+        Path dir = Path.of("");
+        String base = null, cp = null, source = null, html = null, json = null, prompts = null;
+        boolean worktrees = false, tests = true;
+        int threads = Runtime.getRuntime().availableProcessors();
+        List<String> want = new ArrayList<>();
+        for (Iterator<String> it = List.of(argv).iterator(); it.hasNext(); ) {
+            String a = it.next();
+            switch (a) {
+                case "-h", "--help" -> { System.out.print(HELP); return 0; }
+                case "--version" -> { System.out.println(VERSION); return 0; }
+                case "-C" -> dir = Path.of(value(a, it));
+                case "--base" -> base = value(a, it);
+                case "--classpath" -> cp = value(a, it);
+                case "--source" -> source = value(a, it);
+                case "--html" -> html = value(a, it);
+                case "--json" -> json = value(a, it);
+                case "--prompts" -> prompts = value(a, it);
+                case "--worktrees" -> worktrees = true;
+                case "--no-tests" -> tests = false;
+                case "--threads" -> {
+                    try { threads = Math.max(1, Integer.parseInt(value(a, it))); }
+                    catch (NumberFormatException e) { throw new UserError("--threads needs a number"); }
+                }
+                default -> {
+                    if (a.startsWith("-")) throw new UserError("unknown option " + a + " (try --help)");
+                    want.add(a);
+                }
+            }
+        }
+        if (!Files.isDirectory(dir.toAbsolutePath())) throw new UserError("no such directory: " + dir);
+        if (cp != null && cp.startsWith("@")) {
+            Path f = Path.of(cp.substring(1));
+            if (!Files.isRegularFile(f)) throw new UserError("no such classpath file: " + f);
+            cp = Files.readString(f).strip();
+        }
+        try (Git git = new Git(dir.toAbsolutePath())) {
+            if (base == null) base = git.run(git.repo, Map.of(), "rev-parse", "--verify", "--quiet", "main").code() == 0 ? "main" : "master";
+            String baseCommit = git.commit(base);
+            List<Engine.Branch> bs = worktrees ? worktrees(git, base, want) : branches(git, base, want);
+            if (bs.isEmpty()) { System.out.println("branchproof: no branches to check against " + base); return 0; }
+            // An empty classpath would make javac fall back to the current directory.
+            Javac javac = new Javac(git, cp == null || cp.isEmpty() ? "/branchproof-no-classpath" : cp, source);
+            Engine engine = new Engine(git, javac, threads, tests);
+            Engine.Outcome o = engine.run(base, baseCommit, bs);
+            Report r = new Report(o, engine, git);
+            if ("-".equals(json)) System.out.println(r.json());
+            else {
+                System.out.print(r.text());
+                if (json != null) write(Path.of(json), r.json());
+            }
+            if (html != null) write(Path.of(html), r.html());
+            if (prompts != null) for (Engine.Held h : o.held())
+                write(Path.of(prompts).resolve(bs.get(h.branch()).name.replaceAll("[^\\p{L}\\p{N}._-]", "-") + ".md"), r.prompt(h));
+            return o.clean() ? 0 : 1;
+        }
+    }
+
+    private static String value(String opt, Iterator<String> it) {
+        if (!it.hasNext()) throw new UserError(opt + " needs a value");
+        return it.next();
+    }
+
+    private static void write(Path p, String s) throws IOException {
+        if (p.toAbsolutePath().getParent() != null) Files.createDirectories(p.toAbsolutePath().getParent());
+        Files.writeString(p, s);
+    }
+
+    private static List<Engine.Branch> branches(Git git, String base, List<String> want) throws IOException {
+        List<String> all = git.must("for-each-ref", "--format=%(refname:short)", "refs/heads").lines().toList();
+        Set<String> names = new LinkedHashSet<>();
+        if (want.isEmpty()) {
+            git.must("for-each-ref", "--no-merged=" + base, "--format=%(refname:short)", "refs/heads").lines().forEach(names::add);
+        } else for (String w : want) {
+            if (w.contains("*")) {
+                String re = "\\Q" + w.replace("*", "\\E.*\\Q") + "\\E";
+                List<String> hit = all.stream().filter(b -> b.matches(re)).toList();
+                if (hit.isEmpty()) throw new UserError("no local branch matches " + w);
+                names.addAll(hit);
+            } else names.add(w);
+        }
+        names.remove(base);
+        List<Engine.Branch> r = new ArrayList<>();
+        for (String n : names) r.add(new Engine.Branch(n, git.commit(n)));
+        return r;
+    }
+
+    private static List<Engine.Branch> worktrees(Git git, String base, List<String> want) throws IOException {
+        if (!want.isEmpty()) throw new UserError("--worktrees checks all worktrees; do not list branches with it");
+        List<Engine.Branch> r = new ArrayList<>();
+        for (String block : git.must("worktree", "list", "--porcelain").split("\n\n")) {
+            String path = null, branch = null;
+            boolean skip = false;
+            for (String l : block.split("\n")) {
+                if (l.startsWith("worktree ")) path = l.substring(9);
+                if (l.startsWith("branch ")) branch = l.substring(7).replaceFirst("^refs/heads/", "");
+                if (l.equals("bare") || l.startsWith("prunable")) skip = true;
+            }
+            if (path == null || skip || base.equals(branch)) continue;
+            r.add(new Engine.Branch(branch != null ? branch : Path.of(path).getFileName().toString(), git.snapshot(Path.of(path))));
+        }
+        return r;
+    }
+}
