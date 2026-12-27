@@ -76,6 +76,17 @@ final class Git implements AutoCloseable {
         return r.out.trim();
     }
 
+    /** Whether two commits have a common ancestor. Git refuses to merge branches that do not, such as gh-pages. */
+    boolean related(String a, String b) throws IOException {
+        Result r = run(repo, Map.of(), "merge-base", a, b);
+        if (r.code == 0) return true;
+        if (r.code != 1) throw new UserError("git merge-base failed: " + r.err.trim());
+        // A shallow clone hides the common ancestor; skipping the branch then would hide real conflicts.
+        if (must("rev-parse", "--is-shallow-repository").trim().equals("true"))
+            throw new UserError("this is a shallow clone, so git cannot see where branches split off; run git fetch --unshallow first");
+        return false;
+    }
+
     /** Merge two commits in memory. A clean merge comes back as a real commit so it can be merged again. */
     Merge merge(String a, String b) throws IOException {
         Result r = run(repo, Map.of(), "merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", a, b);

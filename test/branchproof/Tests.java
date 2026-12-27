@@ -242,6 +242,36 @@ public final class Tests {
             return plain == 1 && glob == 1 && one == 0 ? null : plain + " " + glob + " " + one;
         });
 
+        check("branches without common history are skipped, not fatal", () -> {
+            Path up = Files.createTempDirectory("branchproof-test"), dir = Files.createTempDirectory("branchproof-test");
+            git(up, "init", "-q", "-b", "main");
+            put(up, files(m + "V1__a.sql", "a"));
+            git(up, "add", "-A"); git(up, "commit", "-q", "-m", "base");
+            git(up, "checkout", "-q", "--orphan", "gh-pages");
+            git(up, "commit", "-q", "-m", "site");
+            git(up, "checkout", "-q", "main");
+            String u = up.toString();
+            int only = Main.run(new String[]{"-C", u});
+            for (String b : List.of("a", "b")) {
+                git(up, "checkout", "-q", "-b", "feat/" + b, "main");
+                put(up, files(m + "V2__" + b + ".sql", b));
+                git(up, "add", "-A"); git(up, "commit", "-q", "-m", b);
+            }
+            git(up, "checkout", "-q", "main");
+            git(dir, "clone", "-q", u, "c");
+            git(dir, "clone", "-q", "--depth", "1", "--no-single-branch", "file://" + u, "s");
+            int local = Main.run(new String[]{"-C", u}), glob = Main.run(new String[]{"-C", u, "*"}), remote = Main.run(new String[]{"-C", dir.resolve("c").toString()});
+            git(up, "worktree", "add", "-q", dir.resolve("w").toString(), "gh-pages");
+            git(up, "worktree", "add", "-q", dir.resolve("a").toString(), "feat/a");
+            int trees = Main.run(new String[]{"-C", u, "--worktrees"});
+            String named = "no error", shallow = "no error";
+            try { Main.run(new String[]{"-C", u, "gh-pages"}); } catch (UserError e) { named = e.getMessage(); }
+            // Skipping everything here would report real conflicts as fine.
+            try { Main.run(new String[]{"-C", dir.resolve("s").toString()}); } catch (UserError e) { shallow = e.getMessage(); }
+            return only == 0 && local == 1 && glob == 1 && remote == 1 && trees == 0 && named.contains("no common history") && shallow.contains("--unshallow") ? null
+                    : only + " " + local + " " + glob + " " + remote + " " + trees + " " + named + " " + shallow;
+        });
+
         check("three-way conflict that no pair shows", () -> {
             Engine.Outcome o = outcome(
                     files(C + "I.java", cls("", "interface I { }"), C + "B.java", cls("", "class B { public void m() { } }"), C + "D.java", cls("", "class D { public void m() { } }"), C + "X.java", cls("", "class X extends B { }")),

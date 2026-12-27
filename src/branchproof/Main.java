@@ -5,7 +5,7 @@ import java.nio.file.*;
 import java.util.*;
 
 public final class Main {
-    static final String VERSION = "0.2.2";
+    static final String VERSION = "0.2.3";
     private static final String HELP = """
             branchproof %s - find branches that merge cleanly but break together
 
@@ -87,8 +87,13 @@ public final class Main {
         try (Git git = new Git(dir.toAbsolutePath())) {
             if (base == null) base = defaultBase(git);
             String baseCommit = git.commit(base);
-            List<Engine.Branch> bs = worktrees ? worktrees(git, base, want) : branches(git, base, want);
-            if (bs.isEmpty()) { System.out.println("branchproof: nothing to check, every branch is already in " + base + " (try git fetch)"); return 0; }
+            List<String> skipped = new ArrayList<>();
+            List<Engine.Branch> bs = worktrees ? worktrees(git, base, baseCommit, want, skipped) : branches(git, base, baseCommit, want, skipped);
+            if (!skipped.isEmpty()) System.err.println("branchproof: skipped " + String.join(", ", skipped) + " (no common history with " + base + ")");
+            if (bs.isEmpty()) {
+                System.out.println("branchproof: nothing to check, every " + (skipped.isEmpty() ? "" : "other ") + "branch is already in " + base + " (try git fetch)");
+                return 0;
+            }
             // An empty classpath would make javac fall back to the current directory.
             Javac javac = new Javac(git, cp == null || cp.isEmpty() ? "/branchproof-no-classpath" : cp, source);
             Engine engine = new Engine(git, javac, threads, tests);
@@ -138,7 +143,7 @@ public final class Main {
                 .map(l -> l.replaceFirst("^refs/(heads|remotes)/", "")).toList();
     }
 
-    private static List<Engine.Branch> branches(Git git, String base, List<String> want) throws IOException {
+    private static List<Engine.Branch> branches(Git git, String base, String baseCommit, List<String> want, List<String> skipped) throws IOException {
         List<String> all = refs(git, "refs/heads", "refs/remotes");
         // The base also exists as origin/main; comparing it with itself is noise.
         String baseName = base.replaceFirst("^[^/]+/(?=(main|master|develop)$)", "");
@@ -147,10 +152,15 @@ public final class Main {
         if (want.isEmpty()) {
             names.addAll(refs(git, "--no-merged=" + base, "refs/heads"));
             names.remove(base);
+            names.removeAll(unrelated(git, baseCommit, names, skipped));
             if (names.isEmpty()) {
                 List<String> remote = new ArrayList<>(refs(git, "--no-merged=" + base, "--sort=-committerdate", "refs/remotes"));
                 remote.removeIf(n -> isBase(n, baseName, remotes));
-                names.addAll(remote.subList(0, Math.min(20, remote.size())));
+                // Look only as far as needed: a big project can have thousands of remote branches.
+                for (int i = 0; i < remote.size() && names.size() < 20; ) {
+                    if (unrelated(git, baseCommit, List.of(remote.get(i)), skipped).isEmpty()) names.add(remote.get(i++));
+                    else remote.remove(i);
+                }
                 if (!names.isEmpty()) System.err.println("branchproof: no unmerged local branches; checking "
                         + (remote.size() > 20 ? "the 20 most recently updated of " + remote.size() : "" + remote.size()) + " remote branches");
             }
@@ -160,11 +170,25 @@ public final class Main {
                 List<String> hit = all.stream().filter(b -> b.matches(re) && !isBase(b, baseName, remotes)).toList();
                 if (hit.isEmpty()) throw new UserError("no branch matches " + w + " (for remote branches: 'origin/*', after git fetch)");
                 names.addAll(hit);
-            } else names.add(w);
+                names.removeAll(unrelated(git, baseCommit, hit, skipped));
+            } else {
+                if (!git.related(baseCommit, git.commit(w))) throw new UserError(w + " has no common history with " + base + ", so git cannot merge it");
+                names.add(w);
+            }
         }
         names.remove(base);
         List<Engine.Branch> r = new ArrayList<>();
         for (String n : names) r.add(new Engine.Branch(n, git.commit(n)));
+        return r;
+    }
+
+    /** The branches git could never merge into the base. They are also added to skipped, once each. */
+    private static List<String> unrelated(Git git, String baseCommit, Collection<String> names, List<String> skipped) throws IOException {
+        List<String> r = new ArrayList<>();
+        for (String n : names) if (!git.related(baseCommit, git.commit(n))) {
+            r.add(n);
+            if (!skipped.contains(n)) skipped.add(n);
+        }
         return r;
     }
 
@@ -173,7 +197,7 @@ public final class Main {
         return branch.equals(base) || slash > 0 && remotes.contains(branch.substring(0, slash)) && branch.substring(slash + 1).equals(base);
     }
 
-    private static List<Engine.Branch> worktrees(Git git, String base, List<String> want) throws IOException {
+    private static List<Engine.Branch> worktrees(Git git, String base, String baseCommit, List<String> want, List<String> skipped) throws IOException {
         if (!want.isEmpty()) throw new UserError("--worktrees checks all worktrees; do not list branches with it");
         List<Engine.Branch> r = new ArrayList<>();
         for (String block : git.must("worktree", "list", "--porcelain").split("\n\n")) {
@@ -185,7 +209,9 @@ public final class Main {
                 if (l.equals("bare") || l.startsWith("prunable")) skip = true;
             }
             if (path == null || skip || base.equals(branch)) continue;
-            r.add(new Engine.Branch(branch != null ? branch : Path.of(path).getFileName().toString(), git.snapshot(Path.of(path))));
+            String name = branch != null ? branch : Path.of(path).getFileName().toString(), commit = git.snapshot(Path.of(path));
+            if (git.related(baseCommit, commit)) r.add(new Engine.Branch(name, commit));
+            else skipped.add(name);
         }
         return r;
     }
