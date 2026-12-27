@@ -3,6 +3,7 @@
 # 사용법: branchproof 폴더에서  bash verify-boot.sh
 # 임시 폴더에서만 작업하고, 기존 demo-shop은 건드리지 않는다.
 set -u
+RETRY_WAIT=${RETRY_WAIT:-20}
 here=$(cd "$(dirname "$0")" && pwd)
 home=""
 for d in "$PWD" "$here"; do [ -f "$d/demo.sh" ] && home="$d" && break; done
@@ -70,7 +71,14 @@ attempt() {
     git -c user.name=v -c user.email=v@localhost -c commit.gpgsign=false merge -q --no-edit "$b" >>"$log" 2>&1 || { git merge --abort 2>/dev/null; state=MERGE_FAIL; return; }
   done
   pom
-  "$MVN" -B -q -DskipTests clean package >>"$log" 2>&1 </dev/null || { state=BUILD_FAIL; return; }
+  try=1
+  until "$MVN" -B -q -U -DskipTests clean package >"$log.build" 2>&1 </dev/null; do
+    # 다운로드가 끊긴 것만 다시 시도한다. 진짜 컴파일 오류는 바로 결과로 남긴다.
+    if [ $try -ge 4 ] || ! grep -q "Could not transfer" "$log.build"; then cat "$log.build" >>"$log"; state=BUILD_FAIL; return; fi
+    echo "Maven 다운로드가 끊김. $((try*RETRY_WAIT))초 뒤 다시 시도 ($try/3)"
+    sleep $((try*RETRY_WAIT)); try=$((try+1))
+  done
+  cat "$log.build" >>"$log"
   java -Xmx256m -jar target/shop.jar --server.port=0 >>"$log" 2>&1 </dev/null &
   pid=$!
   n=0
@@ -100,7 +108,7 @@ echo "처음엔 Spring을 받느라 몇 분 걸릴 수 있어."
 attempt base /health
 if [ "$state" != 200 ]; then
   say "main부터 안 떠서 검증을 멈춤 ($state). 예측이 아니라 환경 문제일 가능성이 커."
-  tail -15 "$log" | cut -c1-300 | tee -a "$result"
+  tail -15 "$log" | cut -c1-1500 | tee -a "$result"
   echo "전체 로그: $log"; exit 2
 fi
 say "[기준]"; judge "main 정상 부팅" 200 -
