@@ -43,6 +43,8 @@ final class Engine {
         this.tests = tests;
     }
 
+    Set<String> crashed() { return new TreeSet<>(javac.crashed()); }
+
     private Snap snap(String commit) throws IOException {
         Snap s = new Snap(commit, git.tree(commit), tests);
         javac.learn(s);
@@ -101,10 +103,12 @@ final class Engine {
     }
 
     /** Issues in {@code whole} that neither part explains. */
-    private static List<Issue> fresh(List<Issue> whole, List<Issue> a, List<Issue> b, List<Issue> base) {
+    private List<Issue> fresh(List<Issue> whole, List<Issue> a, List<Issue> b, List<Issue> base) {
         Map<String, Integer> ca = count(a), cb = count(b), c0 = count(base), seen = new HashMap<>();
         List<Issue> r = new ArrayList<>();
         for (Issue i : whole) {
+            // A file javac dies on has no reliable error list, in any of the trees.
+            if (i.kind() == Issue.Kind.COMPILE && javac.crashed().contains(Javac.name(i.at().get(0).path()))) continue;
             int x = ca.getOrDefault(i.key(), 0), y = cb.getOrDefault(i.key(), 0), z = c0.getOrDefault(i.key(), 0);
             if (seen.merge(i.key(), 1, Integer::sum) > Math.max(Math.max(x, y), x + y - z)) r.add(i);
         }

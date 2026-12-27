@@ -17,6 +17,8 @@ final class Javac {
     private final String classpath;
     private final String source;
     private final Map<String, Facts> facts = new ConcurrentHashMap<>();
+    private final Set<String> crashed = ConcurrentHashMap.newKeySet();
+    private final Set<String> hopeless = ConcurrentHashMap.newKeySet();
     private final ThreadLocal<StandardJavaFileManager> managers =
             ThreadLocal.withInitial(() -> TOOL.getStandardFileManager(d -> { }, Locale.ENGLISH, null));
 
@@ -29,12 +31,14 @@ final class Javac {
 
     private final class Src extends SimpleJavaFileObject {
         final String path, oid;
+        final boolean stub;
         Src(String path, String oid) {
             super(uri(path), Kind.SOURCE);
             this.path = path;
             this.oid = oid;
+            this.stub = crashed.contains(name(path)) && facts(oid) != null;
         }
-        @Override public CharSequence getCharContent(boolean i) { return git.blob(oid); }
+        @Override public CharSequence getCharContent(boolean i) { return stub ? facts(oid).api : git.blob(oid); }
     }
 
     private static URI uri(String path) {
@@ -55,6 +59,11 @@ final class Javac {
         return o;
     }
 
+    /** File names whose method bodies this compiler cannot get through. Only their outline is compiled. */
+    Set<String> crashed() { return crashed; }
+
+    static String name(String path) { return path.substring(path.lastIndexOf('/') + 1); }
+
     Facts facts(String oid) { return facts.get(oid); }
 
     /** Parse every blob of the snapshot that has not been seen before. */
@@ -73,13 +82,32 @@ final class Javac {
 
     /** Compile the given files of a snapshot; everything else is available on the source path. */
     List<Issue> compile(Snap s, Collection<String> only) throws IOException {
+        while (true) {
+            String[] at = new String[2];
+            try {
+                List<Issue> found = attempt(s, only, at);
+                found.removeIf(i -> crashed.contains(name(i.at().get(0).path())));
+                return found;
+            } catch (IllegalStateException e) {
+                // javac has bugs of its own, mostly around code whose libraries are missing. Leave out the bodies of
+                // the file it died on and go again; if even the outline kills it, leave out the file.
+                if (!(e.getCause() instanceof AssertionError || e.getCause() instanceof RuntimeException) || at[0] == null) throw e;
+                String file = name(at[0]);
+                boolean outlineOnly = at[1] != null;
+                if (!crashed.add(file) && outlineOnly && !hopeless.add(file)) throw e;
+            }
+        }
+    }
+
+    private List<Issue> attempt(Snap s, Collection<String> only, String[] at) throws IOException {
         boolean full = only == null;
+        Set<String> outlined = Set.copyOf(crashed), without = Set.copyOf(hopeless);
         List<Src> roots = new ArrayList<>();
-        for (String p : full ? s.java.keySet() : only) if (s.java.containsKey(p)) roots.add(new Src(p, s.java.get(p)));
-        if (roots.isEmpty()) return List.of();
+        for (String p : full ? s.java.keySet() : only) if (s.java.containsKey(p) && !without.contains(name(p))) roots.add(new Src(p, s.java.get(p)));
+        if (roots.isEmpty()) return new ArrayList<>();
 
         Map<String, List<Src>> byPackage = new HashMap<>();
-        if (!full) s.java.forEach((p, oid) -> byPackage.computeIfAbsent(facts(oid).pkg, k -> new ArrayList<>()).add(new Src(p, oid)));
+        if (!full) s.java.forEach((p, oid) -> { if (!without.contains(name(p))) byPackage.computeIfAbsent(facts(oid).pkg, k -> new ArrayList<>()).add(new Src(p, oid)); });
 
         List<Issue> out = new ArrayList<>();
         DiagnosticListener<JavaFileObject> listen = d -> {
@@ -117,6 +145,14 @@ final class Javac {
             @Override public void close() { }
         };
         JavacTask t = (JavacTask) TOOL.getTask(Writer.nullWriter(), fm, listen, options(), null, roots);
+        t.addTaskListener(new TaskListener() {
+            @Override public void started(TaskEvent e) {
+                if (e.getKind() == TaskEvent.Kind.ANALYZE && e.getSourceFile() != null) {
+                    at[0] = path(e.getSourceFile());
+                    at[1] = outlined.contains(name(at[0])) ? "" : null;
+                }
+            }
+        });
         t.analyze();
         return out;
     }

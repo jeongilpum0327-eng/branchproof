@@ -43,6 +43,7 @@ final class Report {
                 .append(", ").append(plural(o.pairs().size(), "pair")).append(", ").append(plural(o.javaFiles(), "Java file")).append(", ")
                 .append(String.format(Locale.ROOT, "%.1fs", o.millis() / 1000.0)).append("\n");
         if (o.classpathIncomplete()) s.append("note: some libraries are not on the classpath; pass --classpath to check code that uses them more deeply\n");
+        if (!engine.crashed().isEmpty()) s.append("note: this JDK's compiler crashed on ").append(String.join(", ", engine.crashed())).append("; code inside those methods was not checked\n");
         if (!o.train().isEmpty()) {
             s.append("\nSAFE TOGETHER, merge in this order\n");
             int n = 1;
@@ -122,7 +123,7 @@ final class Report {
     String json() {
         return "{\"version\":" + q(Main.VERSION) + ",\"base\":" + q(o.base()) + ",\"ok\":" + o.clean() + ",\"javaFiles\":" + o.javaFiles()
                 + ",\"millis\":" + o.millis() + ",\"classpathIncomplete\":" + o.classpathIncomplete()
-                + ",\"branches\":" + arr(o.branches().stream().map(b -> "{\"name\":" + q(b.name) + ",\"changedFiles\":" + b.changed.size()
+                + ",\"uncheckedFiles\":" + arr(engine.crashed().stream().map(Report::q)) + ",\"branches\":" + arr(o.branches().stream().map(b -> "{\"name\":" + q(b.name) + ",\"changedFiles\":" + b.changed.size()
                 + ",\"brokenAlone\":" + arr(b.alone.stream().map(i -> json(i, List.of()))) + "}"))
                 + ",\"mergeOrder\":" + arr(o.train().stream().map(i -> q(name(i))))
                 + ",\"held\":" + arr(o.held().stream().map(h -> "{\"branch\":" + q(name(h.branch())) + ",\"against\":" + arr(h.against().stream().map(i -> q(name(i))))
@@ -203,6 +204,7 @@ final class Report {
             s.append("</section>");
         }
         if (o.classpathIncomplete()) s.append("<p class=note>Some libraries were not on the classpath. Problems that depend on library types may be missing here.</p>");
+        if (!engine.crashed().isEmpty()) s.append("<p class=note>The compiler crashed on ").append(h(String.join(", ", engine.crashed()))).append(". Code inside those methods was not checked.</p>");
         try (InputStream in = Report.class.getResourceAsStream("report.html")) {
             return new String(in.readAllBytes(), StandardCharsets.UTF_8).replace("{{base}}", h(o.base())).replace("{{body}}", s);
         }

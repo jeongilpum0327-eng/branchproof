@@ -165,6 +165,12 @@ public final class Tests {
             for (Engine.Pair p : o.pairs()) if (!p.issues().isEmpty()) return "pair already conflicts: " + p.issues();
             return o.train().size() == 2 && o.held().size() == 1 ? null : "train " + o.train() + " held " + o.held();
         });
+        // On JDK 17 and 21 javac itself dies on this file when lib.Gone is missing.
+        String killer = cls("import lib.Gone;", "class Killer { Gone m(String s) { return switch (s) { case \"a\" -> Gone.A; default -> Gone.B; }; } }");
+        expect("compiler crash in one file does not stop the check", "COMPILE", files(C + "Svc.java", svc, C + "Killer.java", killer),
+                files(C + "Svc.java", svc.replace("get(", "fetch(")), files(C + "Use.java", cls("", "class Use { int x = new Svc().get(1); }")));
+        expect("compiler crash in a file that one branch edits", "", files(C + "Svc.java", svc, C + "Killer.java", killer),
+                files(C + "Killer.java", killer.replace("Gone.B", "Gone.C")), files(C + "Use.java", cls("", "class Use { int x = new Svc().get(1); }")));
         check("migrations are ordered by version", () -> {
             Engine.Outcome o = outcome(files("README.md", "x"), files(m + "V10__a.sql", "a"), files(m + "V9__b.sql", "b"), files("x.txt", "x"));
             return o.train().equals(List.of(2, 1, 0)) ? null : "order " + o.train();

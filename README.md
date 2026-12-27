@@ -67,9 +67,10 @@ It compiles only files that both branches can reach, following type names throug
 |---|---|
 | Rename a method in one branch, copy a class in the other (commons-lang, 80 cases). Truth: a separate `javac` run | 32 of 32 broken merges found, 0 false alarms |
 | 62 real merge commits from gson, commons-lang and spring-petclinic-rest | 0 false alarms; same compile verdict as a complete rebuild every time |
+| Pull requests [#2094](https://github.com/conductor-oss/conductor/pull/2094) and [#2046](https://github.com/conductor-oss/conductor/pull/2046) of Conductor, December 2026 | found: both add a Flyway migration V23, and git merges them cleanly |
 | Pull requests of Spring AI and Apache Fineract, the 60 most recent open ones each, December 2026 (3,201 pairs, no classpath) | no hidden conflict; 27 ordinary git conflicts; 1 false alarm, caused by a moved file and since fixed |
 | Build and start the demo shop on Spring Boot 3.5.7 in 15 combinations (`./verify-boot.sh`) | all 15 behaved as predicted: 4 broken pairs failed, 9 single branches, the base and the safe set started |
-| Unit cases (`./test.sh`) | 34 of 34 |
+| Unit cases (`./test.sh`) | 36 of 36 |
 
 The 80 cases use one kind of change. They are not a detection rate for all real-world conflicts. Reproduce with `test/branchproof/Bench.java`.
 
@@ -79,6 +80,7 @@ The 80 cases use one kind of change. They are not a detection rate for all real-
 - Changes in behaviour that still compile and start are not detected. Keep your tests.
 - Annotation processors do not run, so errors that involve generated code (Lombok, MapStruct) can be missed.
 - Routes built from constants, and beans shared between modules, are not checked.
+- When libraries are missing, `javac` itself can crash on a file, mostly on JDK 17 and 21. Branchproof carries on without the method bodies of that file and names it in the output.
 - Kotlin is not supported.
 - Every run starts with a complete build of the base. For commons-lang on 2 cores, one branch takes about 7 s with `--no-tests`, and about 25 s with tests when JUnit is not on the classpath. 60 branches of Spring AI (1,665 files) took 13 minutes and 60 of Fineract (5,945 files) took 30.
 
