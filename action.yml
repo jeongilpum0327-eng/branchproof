@@ -1,0 +1,16 @@
+name: Branchproof Flyway check
+description: Fails a pull request whose Flyway version is already used by the base branch or another open pull request.
+author: branchproof
+branding:
+  icon: git-merge
+  color: green
+inputs:
+  mode:
+    description: "fail: fail the check on a clash that this pull request has to fix. warn: only report."
+    default: fail
+  github-token:
+    description: Token used to read pull requests. The default needs contents and pull-requests read access.
+    default: ${{ github.token }}
+runs:
+  using: node24
+  main: action/flyway.js

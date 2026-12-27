@@ -54,6 +54,30 @@ branchproof --classpath @cp.txt
 
 It never writes to your repository. Virtual merges live in a temporary object store.
 
+## Flyway check for pull requests
+
+Two pull requests both add a `V7__` migration. Both are green, git merges both, and then Flyway refuses to start. This GitHub Action fails the newer one before that happens and tells it the next free number.
+
+```yaml
+# .github/workflows/flyway.yml
+name: Flyway versions
+on:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+  pull-requests: read
+jobs:
+  flyway:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: jeongilpum0327-eng/branchproof@v0.2.0
+```
+
+Start it by hand from the Actions tab to list every clash that is open right now. It only reads file names through the GitHub API: no checkout, no build, no comments, no write access. Set `mode: warn` under `with:` to report without failing.
+
+The older pull request keeps its number and only gets a warning, so that not both have to change. A check does not run again by itself when another pull request changes; push or re-run it. It looks at duplicate versions only, not at migrations that land out of order.
+
 ## What it finds
 
 | When it breaks | What |
@@ -78,7 +102,7 @@ It compiles only files that both branches can reach, following type names throug
 | Pull requests [#2094](https://github.com/conductor-oss/conductor/pull/2094) and [#2046](https://github.com/conductor-oss/conductor/pull/2046) of Conductor, December 2026 | found: both add a Flyway migration V23, and git merges them cleanly |
 | Pull requests of Spring AI and Apache Fineract, the 60 most recent open ones each, December 2026 (3,201 pairs, no classpath) | no hidden conflict; 27 ordinary git conflicts; 1 false alarm, caused by a moved file and since fixed |
 | Build and start the demo shop on Spring Boot 3.5.7 in 15 combinations (`./verify-boot.sh`) | all 15 behaved as predicted: 4 broken pairs failed, 9 single branches, the base and the safe set started |
-| Unit cases (`./test.sh`) | 46 of 46 |
+| Unit cases (`./test.sh`) | 46 of 46, and 19 of 19 for the action |
 
 The 80 cases use one kind of change. They are not a detection rate for all real-world conflicts. Reproduce with `test/branchproof/Bench.java`.
 
