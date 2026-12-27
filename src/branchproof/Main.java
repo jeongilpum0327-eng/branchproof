@@ -5,7 +5,7 @@ import java.nio.file.*;
 import java.util.*;
 
 public final class Main {
-    static final String VERSION = "0.2.0";
+    static final String VERSION = "0.2.1";
     private static final String HELP = """
             branchproof %s - find branches that merge cleanly but break together
 

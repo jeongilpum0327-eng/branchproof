@@ -98,6 +98,8 @@ test('sibling folders are one history', async () =>
   assert.equal((await run({ pulls: [{ number: 1, add: [`${D}order/V2__a.sql`] }, { number: 2, add: [`${D}pay/V2__b.sql`] }], pr: 2 })).code, 1));
 test('folders per database are separate', async () =>
   assert.equal((await run({ pulls: [{ number: 1, add: [`${D}mysql/V2__a.sql`] }, { number: 2, add: [`${D}postgresql/V2__b.sql`] }], pr: 2 })).code, 0));
+test('oauth2 is not the H2 database', async () =>
+  assert.equal((await run({ pulls: [{ number: 1, add: [`${D}oauth2/V2__a.sql`] }, { number: 2, add: [`${D}pay/V2__b.sql`] }], pr: 2 })).code, 1));
 test('folders with their own history are separate', async () =>
   assert.equal((await run({ base: [`${D}a/V1__x.sql`, `${D}b/V1__x.sql`], pulls: [{ number: 1, add: [`${D}a/V2__a.sql`] }, { number: 2, add: [`${D}b/V2__b.sql`] }], pr: 2 })).code, 0));
 test('configured locations are respected', async () => {

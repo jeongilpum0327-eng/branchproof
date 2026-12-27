@@ -159,6 +159,10 @@ public final class Tests {
         expect("same version in sibling folders", "MIGRATION", files(m + "V1__a.sql", "a"), files(m + "order/V2__a.sql", "a"), files(m + "pay/V2__b.sql", "b"));
         expect("same version in one folder and below it", "MIGRATION", files(m + "V1__a.sql", "a"), files(m + "V2__a.sql", "a"), files(m + "pay/V2__b.sql", "b"));
         expect("database vendors have their own versions", "", files(m + "mysql/V1__a.sql", "a"), files(m + "mysql/V2__a.sql", "a"), files(m + "postgresql/V2__b.sql", "b"));
+        expect("oauth2 is not the H2 database", "MIGRATION", files(m + "V1__a.sql", "a"), files(m + "oauth2/V2__a.sql", "a"), files(m + "pay/V2__b.sql", "b"));
+        expect("a database name with a version", "", files(m + "V1__a.sql", "a"), files(m + "postgres_16/V2__a.sql", "a"), files(m + "mysql8/V2__b.sql", "b"));
+        expect("several shared versions in sibling folders", "MIGRATION", files(m + "V1__a.sql", "a"), files(m + "order/V2__a.sql", "a", m + "order/V3__a.sql", "a"), files(m + "pay/V2__b.sql", "b", m + "pay/V3__b.sql", "b"));
+        expect("one branch may start two histories", "", files("x.txt", "x"), files(m + "main/V1__a.sql", "a", m + "tenant/V1__a.sql", "a"), files("y.txt", "y"));
         expect("separate histories per schema", "", files(m + "main/V1__a.sql", "a", m + "main/V2__a.sql", "a", m + "tenant/V1__a.sql", "a", m + "tenant/V2__a.sql", "a"),
                 files(m + "main/V3__a.sql", "a"), files(m + "tenant/V3__b.sql", "b"));
         expect("separate histories by configuration", "", files(m + "V1__a.sql", "a", "src/main/resources/application.yml", "spring:\n  flyway:\n    locations: classpath:db/migration/order\n"),
@@ -173,6 +177,21 @@ public final class Tests {
         check("plain errors are still reported next to Lombok", () -> {
             Engine.Outcome o = outcome(files(C + "Svc.java", svc, lom, ann, C + "User.java", user2), files(C + "Bad.java", cls("", "class Bad { int x = \"\"; }")));
             return o.branches().get(0).alone.size() == 1 ? null : "alone " + o.branches().get(0).alone;
+        });
+        String getter = cls("", "class V { String m(User u) { return u.getName(); } }"), wrong = cls("", "class Bad { int x = \"\"; }");
+        check("a plain error is found although the base already uses Lombok getters", () -> {
+            Engine.Outcome o = outcome(files(C + "Svc.java", svc, lom, ann, C + "User.java", user2, C + "V.java", getter), files(C + "Bad.java", wrong),
+                    files(C + "Bad2.java", cls("", "class Bad2 { void m() { nothing(); } }")), files(C + "W.java", getter.replace("class V", "class W")));
+            var b = o.branches();
+            return b.get(0).alone.size() == 1 && b.get(1).alone.size() == 1 && b.get(2).alone.isEmpty() && b.get(2).undecided == 1 && b.get(0).undecided == 0 ? null
+                    : b.get(0).alone + " " + b.get(1).alone + " " + b.get(2).alone + " " + b.get(2).undecided;
+        });
+        check("a certain error is found even without libraries, a doubtful one is counted", () -> {
+            Engine.Outcome o = outcome(files(C + "L.java", cls("import lib.X;", "class L { X x; }")), files(C + "Bad.java", wrong), files(C + "Syn.java", cls("", "class Syn { void m() { int y = ; } }")),
+                    files(C + "P.java", cls("import lib.X;", "class P extends X { int z = size(); }")));
+            var b = o.branches();
+            return b.get(0).alone.size() == 1 && b.get(1).alone.size() >= 1 && b.get(2).alone.isEmpty() && b.get(2).undecided > 0 ? null
+                    : b.get(0).alone + " " + b.get(1).alone + " " + b.get(2).alone + " " + b.get(2).undecided;
         });
         check("conflicts are still found in a project that uses Lombok", () -> {
             Engine.Outcome o = outcome(files(C + "Svc.java", svc, lom, ann, C + "User.java", user2), files(C + "Svc.java", svc.replace("get(", "fetch(")), files(C + "Use.java", cls("", "class Use { int x = new Svc().get(1); }")));

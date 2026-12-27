@@ -5,7 +5,8 @@ const fs = require('fs');
 
 const MIGRATION = /^(.*\/)?V([0-9][0-9._]*)__[^/]*\.(sql|java|kt)$/;
 const ROOT = /^(.*src\/main\/resources\/db\/migration\/)/;
-const VENDOR = /mysql|mariadb|postgres|oracle|h2|hsql|sqlserver|mssql|db2|sqlite|derby|cockroach|redshift|snowflake/i;
+// A database name as a whole word of the path: oauth2 is not H2.
+const VENDOR = /(?<![a-z0-9])(mysql|mariadb|postgres|postgresql|oracle|h2|hsql|hsqldb|sqlserver|mssql|db2|sqlite|derby|cockroach|cockroachdb|redshift|snowflake|sybase|informix|firebird|hana)[0-9]*(?![a-z0-9])/i;
 
 /** 007, 7 and 7.0 are the same version to Flyway. */
 function version(raw) {

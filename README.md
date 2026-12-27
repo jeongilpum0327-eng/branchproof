@@ -71,7 +71,7 @@ jobs:
   flyway:
     runs-on: ubuntu-latest
     steps:
-      - uses: jeongilpum0327-eng/branchproof@v0.2.0
+      - uses: jeongilpum0327-eng/branchproof@v0.2.1
 ```
 
 Start it by hand from the Actions tab to list every clash that is open right now. It only reads file names through the GitHub API: no checkout, no build, no comments, no write access. Set `mode: warn` under `with:` to report without failing.
@@ -102,7 +102,7 @@ It compiles only files that both branches can reach, following type names throug
 | Pull requests [#2094](https://github.com/conductor-oss/conductor/pull/2094) and [#2046](https://github.com/conductor-oss/conductor/pull/2046) of Conductor, December 2026 | found: both add a Flyway migration V23, and git merges them cleanly |
 | Pull requests of Spring AI and Apache Fineract, the 60 most recent open ones each, December 2026 (3,201 pairs, no classpath) | no hidden conflict; 27 ordinary git conflicts; 1 false alarm, caused by a moved file and since fixed |
 | Build and start the demo shop on Spring Boot 3.5.7 in 15 combinations (`./verify-boot.sh`) | all 15 behaved as predicted: 4 broken pairs failed, 9 single branches, the base and the safe set started |
-| Unit cases (`./test.sh`) | 46 of 46, and 19 of 19 for the action |
+| Unit cases (`./test.sh`) | 52 of 52, and 20 of 20 for the action |
 
 The 80 cases use one kind of change. They are not a detection rate for all real-world conflicts. Reproduce with `test/branchproof/Bench.java`.
 
@@ -110,8 +110,8 @@ The 80 cases use one kind of change. They are not a detection rate for all real-
 
 - Boot and request rules read source code. Flyway versions, ambiguous injection and routes that differ in variable names were confirmed on a running Spring Boot 3.5.7 application, one case each. Identical routes and duplicate component, `@Bean` and entity names have not been.
 - Changes in behaviour that still compile and start are not detected. Keep your tests.
-- Annotation processors do not run, so conflicts that involve generated code (Lombok, MapStruct) can be missed, such as a renamed field whose getter another branch calls. A branch is never called broken over code Lombok may have generated.
-- Folders below `db/migration` count as one Flyway history, unless they are named after databases, share several versions, or the application configures `flyway.locations`.
+- Annotation processors do not run, so conflicts that involve generated code (Lombok, MapStruct) can be missed, such as a renamed field whose getter another branch calls. Errors of a single branch that may only come from missing libraries or generated code are listed as undecided, not called broken and not hidden.
+- Folders below `db/migration` count as one Flyway history, unless they are named after databases, already share a version on the base branch, or the application configures `flyway.locations`.
 - Routes built from constants, and beans shared between modules, are not checked.
 - When libraries are missing, `javac` itself can crash on a file, mostly on JDK 17 and 21. Branchproof carries on without the method bodies of that file and names it in the output.
 - Kotlin is not supported.

@@ -58,7 +58,7 @@ jobs:
   flyway:
     runs-on: ubuntu-latest
     steps:
-      - uses: jeongilpum0327-eng/branchproof@v0.2.0
+      - uses: jeongilpum0327-eng/branchproof@v0.2.1
 ```
 
 Actions 탭에서 직접 실행하면 지금 겹치는 것을 전부 보여준다. GitHub API로 파일 이름만 읽는다. 체크아웃, 빌드, 댓글, 쓰기 권한이 없다. 실패시키지 않고 알려주기만 하려면 `with:` 아래에 `mode: warn`을 넣는다.
@@ -89,7 +89,7 @@ Actions 탭에서 직접 실행하면 지금 겹치는 것을 전부 보여준�
 | Conductor의 PR [#2094](https://github.com/conductor-oss/conductor/pull/2094)와 [#2046](https://github.com/conductor-oss/conductor/pull/2046), 2026년 12월 | 발견. 둘 다 Flyway V23을 추가하는데 git은 문제없이 머지함 |
 | Spring AI와 Apache Fineract의 최근 열린 PR 60개씩, 2026년 12월 (3,201쌍, classpath 없음) | 숨은 충돌 0건, 일반 git 충돌 27건, 오탐 1건. 옮겨진 파일 때문이었고 이후 고침 |
 | 데모 앱을 Spring Boot 3.5.7로 15가지 조합에서 빌드하고 실행 (`./verify-boot.sh`) | 15개 모두 예측대로. 충돌 4쌍은 깨졌고, base와 브랜치 9개와 안전 묶음은 정상 |
-| 단위 케이스 (`./test.sh`) | 46/46, Action은 19/19 |
+| 단위 케이스 (`./test.sh`) | 52/52, Action은 20/20 |
 
 80건은 한 종류의 변경만 쓴 것이라 현실의 모든 충돌에 대한 검출률은 아니다.
 
@@ -97,8 +97,8 @@ Actions 탭에서 직접 실행하면 지금 겹치는 것을 전부 보여준�
 
 - boot, request 규칙은 소스를 읽고 판단한다. Flyway 버전 중복, 모호한 주입, 변수 이름만 다른 라우트는 실제로 띄운 Spring Boot 3.5.7 앱에서 한 건씩 확인했다. 완전히 같은 라우트와 컴포넌트, `@Bean`, 엔티티 이름 중복은 아직 확인하지 않았다.
 - 컴파일도 되고 부팅도 되는데 동작만 바뀐 경우는 못 잡는다. 테스트는 계속 필요하다.
-- 어노테이션 프로세서를 돌리지 않아서 Lombok, MapStruct가 만든 코드가 얽힌 충돌은 놓칠 수 있다. 예를 들어 필드 이름을 바꿨는데 다른 브랜치가 옛 getter를 부르는 경우. 대신 Lombok이 만들었을 수 있는 코드 때문에 브랜치가 깨졌다고 하지는 않는다.
-- `db/migration` 아래 폴더들은 한 Flyway 이력으로 본다. 폴더 이름이 DB 종류거나, 여러 버전을 같이 쓰거나, 앱에서 `flyway.locations`를 설정했으면 따로 본다.
+- 어노테이션 프로세서를 돌리지 않아서 Lombok, MapStruct가 만든 코드가 얽힌 충돌은 놓칠 수 있다. 예를 들어 필드 이름을 바꿨는데 다른 브랜치가 옛 getter를 부르는 경우. 브랜치 하나에서 난 에러가 라이브러리나 생성 코드가 안 보여서 난 것일 수 있으면, 깨졌다고 하지도 숨기지도 않고 판단 보류(UNDECIDED)로 표시한다.
+- `db/migration` 아래 폴더들은 한 Flyway 이력으로 본다. 폴더 이름이 DB 종류거나, base에서 이미 같은 버전을 같이 쓰거나, 앱에서 `flyway.locations`를 설정했으면 따로 본다.
 - 상수로 만든 라우트, 모듈끼리 공유하는 빈은 검사하지 않는다.
 - 라이브러리가 없으면 `javac` 자체가 특정 파일에서 죽을 때가 있다. 주로 JDK 17과 21에서 그렇다. 그 파일의 메서드 내용만 빼고 계속 검사하고, 어떤 파일인지 결과에 표시한다.
 - Kotlin은 지원하지 않는다.

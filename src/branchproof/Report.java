@@ -15,6 +15,11 @@ final class Report {
 
     private String name(int i) { return o.branches().get(i).name; }
 
+    private String undecided() {
+        List<String> l = o.branches().stream().filter(b -> b.undecided > 0).map(b -> b.name + " (" + b.undecided + ")").toList();
+        return String.join(", ", l.subList(0, Math.min(8, l.size()))) + (l.size() > 8 ? " and " + (l.size() - 8) + " more" : "");
+    }
+
     private static String plural(int n, String s) { return n + " " + s + (n == 1 ? "" : "s"); }
 
     private Engine.Pair pair(int a, int b) {
@@ -43,7 +48,8 @@ final class Report {
                 .append(", ").append(plural(o.pairs().size(), "pair")).append(", ").append(plural(o.javaFiles(), "Java file")).append(", ")
                 .append(String.format(Locale.ROOT, "%.1fs", o.millis() / 1000.0)).append("\n");
         if (o.classpathIncomplete()) s.append("note: some libraries are not on the classpath; pass --classpath to check code that uses them more deeply\n");
-        if (engine.lombok.get()) s.append("note: Lombok is in use and its generated code is not visible here; a branch's own compile errors in such code are not reported\n");
+        if (!undecided().isEmpty()) s.append("note: UNDECIDED compile errors, maybe only because libraries or generated code (Lombok) are missing here: ")
+                .append(undecided()).append(". Build these branches on their own\n");
         if (!engine.crashed().isEmpty()) s.append("note: this JDK's compiler crashed on ").append(String.join(", ", engine.crashed())).append("; code inside those methods was not checked\n");
         if (!o.train().isEmpty()) {
             s.append("\nSAFE TOGETHER, merge in this order\n");
@@ -58,7 +64,7 @@ final class Report {
             s.append("\nHELD ").append(name(h.branch())).append("  (with ").append(names(h.against())).append(")\n");
             for (Issue i : h.issues()) issue(s, i, parties(h));
         }
-        if (o.clean()) s.append("\nEverything works together.\n");
+        if (o.clean()) s.append(undecided().isEmpty() ? "\nEverything works together.\n" : "\nNo conflict found, but see UNDECIDED above.\n");
         return s.toString();
     }
 
@@ -124,7 +130,7 @@ final class Report {
     String json() {
         return "{\"version\":" + q(Main.VERSION) + ",\"base\":" + q(o.base()) + ",\"ok\":" + o.clean() + ",\"javaFiles\":" + o.javaFiles()
                 + ",\"millis\":" + o.millis() + ",\"classpathIncomplete\":" + o.classpathIncomplete()
-                + ",\"uncheckedFiles\":" + arr(engine.crashed().stream().map(Report::q)) + ",\"branches\":" + arr(o.branches().stream().map(b -> "{\"name\":" + q(b.name) + ",\"changedFiles\":" + b.changed.size()
+                + ",\"uncheckedFiles\":" + arr(engine.crashed().stream().map(Report::q)) + ",\"branches\":" + arr(o.branches().stream().map(b -> "{\"name\":" + q(b.name) + ",\"changedFiles\":" + b.changed.size() + ",\"undecidedErrors\":" + b.undecided
                 + ",\"brokenAlone\":" + arr(b.alone.stream().map(i -> json(i, List.of()))) + "}"))
                 + ",\"mergeOrder\":" + arr(o.train().stream().map(i -> q(name(i))))
                 + ",\"held\":" + arr(o.held().stream().map(h -> "{\"branch\":" + q(name(h.branch())) + ",\"against\":" + arr(h.against().stream().map(i -> q(name(i))))
@@ -170,7 +176,7 @@ final class Report {
         long hidden = o.pairs().stream().filter(p -> !p.issues().isEmpty() && p.issues().stream().noneMatch(i -> i.kind() == Issue.Kind.TEXT)).count();
         long text = o.pairs().stream().filter(p -> p.issues().stream().anyMatch(i -> i.kind() == Issue.Kind.TEXT)).count();
         StringBuilder s = new StringBuilder();
-        s.append("<header><p class=brand>branchproof</p><h1>").append(o.clean() ? "All " + n + " branches work together."
+        s.append("<header><p class=brand>branchproof</p><h1>").append(o.clean() ? undecided().isEmpty() ? "All " + n + " branches work together." : "No conflict found, with some errors undecided."
                 : o.train().size() + " of " + n + " branches can land on " + h(o.base()) + " now.").append("</h1><p class=lede>")
                 .append(plural((int) hidden, "conflict").replace("conflict", "hidden conflict")).append(" that git merges without warning, ")
                 .append(plural((int) text, "ordinary text conflict")).append(". Checked ").append(plural(o.pairs().size(), "pair")).append(" across ")
@@ -205,7 +211,8 @@ final class Report {
             s.append("</section>");
         }
         if (o.classpathIncomplete()) s.append("<p class=note>Some libraries were not on the classpath. Problems that depend on library types may be missing here.</p>");
-        if (engine.lombok.get()) s.append("<p class=note>Lombok is in use and its generated code is not visible here. A branch's own compile errors in such code are not reported.</p>");
+        if (!undecided().isEmpty()) s.append("<p class=note><b>Undecided:</b> compile errors that may only mean that libraries or generated code (Lombok) are missing here: ")
+                .append(h(undecided())).append(". Build these branches on their own.</p>");
         if (!engine.crashed().isEmpty()) s.append("<p class=note>The compiler crashed on ").append(h(String.join(", ", engine.crashed()))).append(". Code inside those methods was not checked.</p>");
         try (InputStream in = Report.class.getResourceAsStream("report.html")) {
             return new String(in.readAllBytes(), StandardCharsets.UTF_8).replace("{{base}}", h(o.base())).replace("{{body}}", s);

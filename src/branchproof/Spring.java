@@ -14,15 +14,16 @@ final class Spring {
     private static final Pattern MIGRATION = Pattern.compile("(.*/)?V([0-9][0-9._]*)__[^/]*\\.(sql|java)");
     private static final Pattern FLYWAY_ROOT = Pattern.compile("(.*src/main/resources/db/migration/).*");
     private static final Pattern LOCATIONS = Pattern.compile("(?i)flyway[\\s\\S]*locations");
-    private static final Pattern VENDOR = Pattern.compile("(?i)(mysql|mariadb|postgres|oracle|h2|hsql|sqlserver|mssql|db2|sqlite|derby|cockroach|redshift|snowflake)");
+    /** A database name as a whole word of the path: oauth2 is not H2. */
+    private static final Pattern VENDOR = Pattern.compile("(?i)(?<![a-z0-9])(mysql|mariadb|postgres|postgresql|oracle|h2|hsql|hsqldb|sqlserver|mssql|db2|sqlite|derby|cockroach|cockroachdb|redshift|snowflake|sybase|informix|firebird|hana)[0-9]*(?![a-z0-9])");
     private static final Pattern OVERRIDE = Pattern.compile("allow-bean-definition-overriding\\s*[:=]\\s*true");
 
     private record Item(String path, Facts file, Facts.Type type) {}
     private record Bean(String name, String fqn, boolean primary, Issue.Loc at) {}
 
-    static List<Issue> check(Snap s, Function<String, Facts> facts, Function<String, String> blob) {
+    static List<Issue> check(Snap base, Snap s, Function<String, Facts> facts, Function<String, String> blob) {
         List<Issue> out = new ArrayList<>();
-        migrations(s, blob, out);
+        migrations(base, s, blob, out);
         Map<String, List<Item>> modules = new TreeMap<>();
         s.java.forEach((p, oid) -> {
             int src = p.startsWith("src/") ? 0 : p.indexOf("/src/") + 1;
@@ -51,7 +52,7 @@ final class Spring {
         return m.matches() && !path.contains("src/test/") ? version(m.group(2)) : null;
     }
 
-    private static void migrations(Snap s, Function<String, String> blob, List<Issue> out) {
+    private static void migrations(Snap base, Snap s, Function<String, String> blob, List<Issue> out) {
         Map<String, List<String>> by = new TreeMap<>();
         Map<String, Map<String, Map<String, String>>> roots = new TreeMap<>();
         for (String p : s.files.keySet()) {
@@ -62,7 +63,7 @@ final class Spring {
             Matcher m = FLYWAY_ROOT.matcher(dir);
             if (m.matches()) roots.computeIfAbsent(m.group(1), k -> new TreeMap<>()).computeIfAbsent(dir, k -> new TreeMap<>()).putIfAbsent(v, p);
         }
-        roots.forEach((root, dirs) -> { if (dirs.size() > 1) nested(s, root, dirs, blob, out); });
+        roots.forEach((root, dirs) -> { if (dirs.size() > 1) nested(base, s, root, dirs, blob, out); });
         by.forEach((k, ps) -> {
             if (ps.size() > 1) out.add(new Issue(Issue.Kind.MIGRATION, k,
                     "two Flyway migrations share version " + k.substring(k.lastIndexOf('V') + 1),
@@ -72,7 +73,7 @@ final class Spring {
     }
 
     /** Flyway reads its location recursively, so sibling folders below db/migration share one list of versions. */
-    private static void nested(Snap s, String root, Map<String, Map<String, String>> dirs, Function<String, String> blob, List<Issue> out) {
+    private static void nested(Snap base, Snap s, String root, Map<String, Map<String, String>> dirs, Function<String, String> blob, List<Issue> out) {
         String module = root.substring(0, root.length() - "db/migration/".length());
         for (var e : s.files.entrySet()) {
             // With configured locations the folders may well be separate; do not guess.
@@ -83,15 +84,21 @@ final class Spring {
         for (int i = 0; i < names.size(); i++) for (int j = i + 1; j < names.size(); j++) {
             Map<String, String> a = dirs.get(names.get(i)), b = dirs.get(names.get(j));
             if (VENDOR.matcher(names.get(i).substring(root.length())).find() || VENDOR.matcher(names.get(j).substring(root.length())).find()) continue;
-            Set<String> both = new TreeSet<>(a.keySet());
-            both.retainAll(b.keySet());
-            // Folders that share several versions are separate histories, one per schema or tenant.
-            if (both.size() != 1) continue;
-            String v = both.iterator().next();
-            out.add(new Issue(Issue.Kind.MIGRATION, names.get(i) + "+" + names.get(j) + "V" + v, "two Flyway migrations share version " + v,
-                    "Flyway reads folders below db/migration recursively and refuses to start: \"Found more than one migration with version\". Renumber one of them.",
-                    List.of(new Issue.Loc(a.get(v), 0), new Issue.Loc(b.get(v), 0))));
+            // Folders that already share a version on the base branch are separate histories, one per schema or tenant.
+            Set<String> x = versions(base, names.get(i));
+            x.retainAll(versions(base, names.get(j)));
+            if (!x.isEmpty()) continue;
+            for (String v : a.keySet()) if (b.containsKey(v))
+                out.add(new Issue(Issue.Kind.MIGRATION, names.get(i) + "+" + names.get(j) + "V" + v, "two Flyway migrations share version " + v,
+                        "Flyway reads folders below db/migration recursively and refuses to start: \"Found more than one migration with version\". Renumber one of them.",
+                        List.of(new Issue.Loc(a.get(v), 0), new Issue.Loc(b.get(v), 0))));
         }
+    }
+
+    private static Set<String> versions(Snap s, String dir) {
+        Set<String> r = new HashSet<>();
+        for (String p : s.files.keySet()) if (p.startsWith(dir) && p.indexOf('/', dir.length()) < 0 && migration(p) != null) r.add(migration(p));
+        return r;
     }
 
     private static boolean conditional(List<Facts.Ann> anns) {

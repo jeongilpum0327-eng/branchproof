@@ -3,7 +3,7 @@ package branchproof;
 import java.io.IOException;
 import java.util.*;
 import java.util.concurrent.*;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.regex.*;
 import java.util.stream.*;
 
 /**
@@ -18,6 +18,8 @@ final class Engine {
         List<Issue> issues = List.of();
         List<Issue> alone = List.of();
         private List<Issue> full;
+        /** Compile errors that may only mean that libraries or generated code are missing from our view. */
+        int undecided;
         Set<String> changed = Set.of();
         /** Types whose visible shape this branch changed. */
         Set<String> shapes = Set.of();
@@ -36,6 +38,8 @@ final class Engine {
     private final Javac javac;
     private final int threads;
     private final boolean tests;
+    /** The base branch; it tells which migration folders are separate histories. */
+    private Snap origin;
 
     Engine(Git git, Javac javac, int threads, boolean tests) {
         this.git = git;
@@ -43,9 +47,6 @@ final class Engine {
         this.threads = threads;
         this.tests = tests;
     }
-
-    /** Set when compile errors of a branch were left out because Lombok may explain them. */
-    final AtomicBoolean lombok = new AtomicBoolean();
 
     Set<String> crashed() { return new TreeSet<>(javac.crashed()); }
 
@@ -57,7 +58,7 @@ final class Engine {
 
     private List<Issue> all(Snap s, Collection<String> only) throws IOException {
         List<Issue> r = new ArrayList<>(javac.compile(s, only));
-        r.addAll(Spring.check(s, javac::facts, git::blob));
+        r.addAll(Spring.check(origin, s, javac::facts, git::blob));
         return r;
     }
 
@@ -72,7 +73,7 @@ final class Engine {
             String p = i.at().get(0).path();
             if (i.kind() == Issue.Kind.COMPILE && !check.contains(p) && b.solo.java.containsKey(p)) r.add(i);
         }
-        r.addAll(Spring.check(b.solo, javac::facts, git::blob));
+        r.addAll(Spring.check(origin, b.solo, javac::facts, git::blob));
         return r;
     }
 
@@ -88,6 +89,30 @@ final class Engine {
     private static String root(String pkg) {
         String[] p = pkg.split("\\.");
         return p.length < 3 ? p[0] : p[0] + "." + p[1];
+    }
+
+    private static final Set<String> CERTAIN = Set.of("already.defined", "missing.ret.stmt", "unreachable.stmt", "int.number.too.large",
+            "not.stmt", "else.without.if", "catch.without.try", "finally.without.try", "try.without.catch.finally.or.resource.decls",
+            "premature.eof", "unclosed.str.lit", "unclosed.comment", "unclosed.char.lit", "illegal.char", "orphaned", "break.outside.switch.loop",
+            "cont.outside.loop", "ret.outside.meth", "invalid.meth.decl.ret.type.req", "class.public.should.be.in.file", "duplicate.class", "cyclic.inheritance");
+    private static final Pattern MISMATCH = Pattern.compile("incompatible types: (?:possible lossy conversion from )?(\\S+) (?:cannot be converted to|to) (\\S+)");
+    private static final Set<String> PRIMITIVES = Set.of("int", "long", "short", "byte", "char", "boolean", "float", "double", "<null>");
+
+    /** Is this an error no matter which libraries or generated members are missing? */
+    private boolean certain(Issue i, Snap s) {
+        String code = i.key().split("\\|", 3)[1].replaceFirst("^compiler\\.err\\.", "");
+        if (code.startsWith("expected") || code.startsWith("illegal.start.of") || CERTAIN.contains(code)) return true;
+        Matcher m = MISMATCH.matcher(i.title());
+        return m.lookingAt() && builtIn(m.group(1), s) && builtIn(m.group(2), s);
+    }
+
+    private boolean builtIn(String printed, Snap s) {
+        // javac prints short or full names depending on what it could resolve.
+        String type = printed.replaceFirst("^java\\.lang\\.(?=[A-Z])", "");
+        if (PRIMITIVES.contains(type)) return true;
+        if (!type.matches("[A-Z]\\w*") || s.java.values().stream().anyMatch(o -> javac.facts(o).declares.contains(type))) return false;
+        try { Class.forName("java.lang." + type, false, null); return true; }
+        catch (ClassNotFoundException e) { return false; }
     }
 
     /** Files that use Lombok, or types whose members it may have generated. */
@@ -206,13 +231,14 @@ final class Engine {
         found = fresh(found, a.issues, b.issues, base);
         // Partial builds are a filter, never a verdict: confirm with complete builds before accusing anyone.
         if (!found.isEmpty()) found = new ArrayList<>(fresh(javac.compile(s, null), full(a), full(b), base));
-        found.addAll(fresh(Spring.check(s, javac::facts, git::blob), a.issues, b.issues, base));
+        found.addAll(fresh(Spring.check(origin, s, javac::facts, git::blob), a.issues, b.issues, base));
         return new Pair(i, j, List.copyOf(found), size == 0 ? How.PROVEN : How.COMPILED, size);
     }
 
     Outcome run(String baseName, String baseCommit, List<Branch> bs) throws IOException {
         long t0 = System.nanoTime();
         Snap base = snap(baseCommit);
+        origin = base;
         ExecutorService pool = Executors.newFixedThreadPool(threads, r -> { Thread t = new Thread(null, r, "branchproof", 64L << 20); t.setDaemon(true); return t; });
         try {
             Future<List<Issue>> baseJob = pool.submit(() -> all(base, null));
@@ -225,19 +251,21 @@ final class Engine {
             }
             List<Issue> baseIssues = baseJob.get();
             boolean incomplete = missesLibraries(base, baseIssues);
-            boolean baseBroken = baseIssues.stream().anyMatch(i -> i.kind() == Issue.Kind.COMPILE);
+            Set<String> baseLombok = lombokUsers(base);
+            boolean baseBlind = incomplete || baseIssues.stream().anyMatch(i -> i.kind() == Issue.Kind.COMPILE && !baseLombok.contains(i.at().get(0).path()));
             List<Future<?>> jobs = new ArrayList<>();
             for (Branch b : bs) if (b.solo != null) jobs.add(pool.submit(() -> {
                 b.issues = b.changed.isEmpty() ? baseIssues : solo(b, base, baseIssues);
                 List<Issue> own = new ArrayList<>(fresh(b.issues, baseIssues, baseIssues, baseIssues));
-                // Without a full classpath, new uses of library types look like errors. Do not blame the branch for that.
-                // The same goes for a base that already looks broken to us (generated sources, say), and for members
-                // that Lombok would have generated.
-                if (baseBroken || missesLibraries(b.solo, own)) own.removeIf(i -> i.kind() == Issue.Kind.COMPILE);
-                else if (own.stream().anyMatch(i -> i.kind() == Issue.Kind.COMPILE)) {
-                    Set<String> generated = lombokUsers(b.solo);
-                    if (own.removeIf(i -> i.kind() == Issue.Kind.COMPILE && generated.contains(i.at().get(0).path()))) lombok.set(true);
-                }
+                // Some errors only mean that we cannot see everything: libraries, or code generated by Lombok and the
+                // like. Those are counted and shown as undecided. Everything else is a real error of the branch.
+                boolean blind = baseBlind || missesLibraries(b.solo, own);
+                Set<String> generated = blind ? Set.of() : lombokUsers(b.solo);
+                int all = own.size();
+                own.removeIf(i -> i.kind() == Issue.Kind.COMPILE && (blind || generated.contains(i.at().get(0).path())) && !certain(i, b.solo));
+                b.undecided = all - own.size();
+                // One branch adding both files means them to be separate histories, as far as we can tell.
+                own.removeIf(i -> i.kind() == Issue.Kind.MIGRATION && i.key().contains("+") && i.at().stream().allMatch(l -> b.changed.contains(l.path())));
                 b.alone = own;
                 return null;
             }));
