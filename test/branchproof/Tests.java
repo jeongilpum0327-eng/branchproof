@@ -156,6 +156,45 @@ public final class Tests {
         expect("same migration version", "MIGRATION", files(C + "Svc.java", svc), files(m + "V2__a.sql", "a"), files(m + "V2_0__b.sql", "b"));
         expect("different migration versions", "", files(C + "Svc.java", svc), files(m + "V2__a.sql", "a"), files(m + "V3__b.sql", "b"));
 
+        expect("same version in sibling folders", "MIGRATION", files(m + "V1__a.sql", "a"), files(m + "order/V2__a.sql", "a"), files(m + "pay/V2__b.sql", "b"));
+        expect("same version in one folder and below it", "MIGRATION", files(m + "V1__a.sql", "a"), files(m + "V2__a.sql", "a"), files(m + "pay/V2__b.sql", "b"));
+        expect("database vendors have their own versions", "", files(m + "mysql/V1__a.sql", "a"), files(m + "mysql/V2__a.sql", "a"), files(m + "postgresql/V2__b.sql", "b"));
+        expect("separate histories per schema", "", files(m + "main/V1__a.sql", "a", m + "main/V2__a.sql", "a", m + "tenant/V1__a.sql", "a", m + "tenant/V2__a.sql", "a"),
+                files(m + "main/V3__a.sql", "a"), files(m + "tenant/V3__b.sql", "b"));
+        expect("separate histories by configuration", "", files(m + "V1__a.sql", "a", "src/main/resources/application.yml", "spring:\n  flyway:\n    locations: classpath:db/migration/order\n"),
+                files(m + "order/V2__a.sql", "a"), files(m + "pay/V2__b.sql", "b"));
+
+        String lom = "src/main/java/lombok/Getter.java", ann = "package lombok; public @interface Getter { }";
+        String user2 = cls("import lombok.Getter;", "@Getter public class User { private String name; }");
+        check("Lombok getter does not make a branch look broken", () -> {
+            Engine.Outcome o = outcome(files(C + "Svc.java", svc, lom, ann), files(C + "User.java", user2, C + "V.java", cls("", "class V { String m(User u) { return u.getName(); } }")), files("x.txt", "x"));
+            return o.branches().get(0).alone.isEmpty() && o.train().size() == 2 ? null : "alone " + o.branches().get(0).alone;
+        });
+        check("plain errors are still reported next to Lombok", () -> {
+            Engine.Outcome o = outcome(files(C + "Svc.java", svc, lom, ann, C + "User.java", user2), files(C + "Bad.java", cls("", "class Bad { int x = \"\"; }")));
+            return o.branches().get(0).alone.size() == 1 ? null : "alone " + o.branches().get(0).alone;
+        });
+        check("conflicts are still found in a project that uses Lombok", () -> {
+            Engine.Outcome o = outcome(files(C + "Svc.java", svc, lom, ann, C + "User.java", user2), files(C + "Svc.java", svc.replace("get(", "fetch(")), files(C + "Use.java", cls("", "class Use { int x = new Svc().get(1); }")));
+            return o.pairs().get(0).issues().size() == 1 ? null : "pairs " + o.pairs();
+        });
+        check("fresh clone checks remote branches", () -> {
+            Path up = Files.createTempDirectory("branchproof-test"), dir = Files.createTempDirectory("branchproof-test");
+            git(up, "init", "-q", "-b", "trunk");
+            put(up, files(m + "V1__a.sql", "a"));
+            git(up, "add", "-A"); git(up, "commit", "-q", "-m", "base");
+            for (String b : List.of("a", "b")) {
+                git(up, "checkout", "-q", "-b", "feat/" + b, "trunk");
+                put(up, files(m + "V2__" + b + ".sql", b));
+                git(up, "add", "-A"); git(up, "commit", "-q", "-m", b);
+            }
+            git(up, "checkout", "-q", "trunk");
+            git(dir, "clone", "-q", up.toString(), "c");
+            String c = dir.resolve("c").toString();
+            int plain = Main.run(new String[]{"-C", c}), glob = Main.run(new String[]{"-C", c, "origin/*"}), one = Main.run(new String[]{"-C", c, "origin/feat/a", "origin/trunk"});
+            return plain == 1 && glob == 1 && one == 0 ? null : plain + " " + glob + " " + one;
+        });
+
         check("three-way conflict that no pair shows", () -> {
             Engine.Outcome o = outcome(
                     files(C + "I.java", cls("", "interface I { }"), C + "B.java", cls("", "class B { public void m() { } }"), C + "D.java", cls("", "class D { public void m() { } }"), C + "X.java", cls("", "class X extends B { }")),
@@ -171,6 +210,13 @@ public final class Tests {
                 files(C + "Svc.java", svc.replace("get(", "fetch(")), files(C + "Use.java", cls("", "class Use { int x = new Svc().get(1); }")));
         expect("compiler crash in a file that one branch edits", "", files(C + "Svc.java", svc, C + "Killer.java", killer),
                 files(C + "Killer.java", killer.replace("Gone.B", "Gone.C")), files(C + "Use.java", cls("", "class Use { int x = new Svc().get(1); }")));
+        check("three-way conflict is found among bystanders", () -> {
+            Engine.Outcome o = outcome(
+                    files(C + "I.java", cls("", "interface I { }"), C + "B.java", cls("", "class B { public void m() { } }"), C + "X.java", cls("", "class X extends B { }")),
+                    files("1.txt", "1"), files(C + "I.java", cls("", "interface I { void m(); }")), files("2.txt", "2"),
+                    files(C + "X.java", cls("", "class X extends B implements I { }")), files("3.txt", "3"), files(C + "B.java", cls("", "class B { }")), files("4.txt", "4"));
+            return o.train().equals(List.of(0, 1, 2, 3, 4, 6)) && o.held().size() == 1 && o.held().get(0).branch() == 5 ? null : "train " + o.train() + " held " + o.held();
+        });
         check("migrations are ordered by version", () -> {
             Engine.Outcome o = outcome(files("README.md", "x"), files(m + "V10__a.sql", "a"), files(m + "V9__b.sql", "b"), files("x.txt", "x"));
             return o.train().equals(List.of(2, 1, 0)) ? null : "order " + o.train();

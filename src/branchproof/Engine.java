@@ -3,6 +3,7 @@ package branchproof;
 import java.io.IOException;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.*;
 
 /**
@@ -42,6 +43,9 @@ final class Engine {
         this.threads = threads;
         this.tests = tests;
     }
+
+    /** Set when compile errors of a branch were left out because Lombok may explain them. */
+    final AtomicBoolean lombok = new AtomicBoolean();
 
     Set<String> crashed() { return new TreeSet<>(javac.crashed()); }
 
@@ -84,6 +88,17 @@ final class Engine {
     private static String root(String pkg) {
         String[] p = pkg.split("\\.");
         return p.length < 3 ? p[0] : p[0] + "." + p[1];
+    }
+
+    /** Files that use Lombok, or types whose members it may have generated. */
+    private Set<String> lombokUsers(Snap s) {
+        Set<String> names = new HashSet<>(), r = new HashSet<>();
+        s.java.forEach((p, oid) -> {
+            Facts f = javac.facts(oid);
+            if (f.lombok) { names.addAll(f.topLevel); r.add(p); }
+        });
+        r.addAll(affected(names, s));
+        return r;
     }
 
     /** Files declaring types that cannot be found by file name; partial builds must always include them. */
@@ -210,12 +225,19 @@ final class Engine {
             }
             List<Issue> baseIssues = baseJob.get();
             boolean incomplete = missesLibraries(base, baseIssues);
+            boolean baseBroken = baseIssues.stream().anyMatch(i -> i.kind() == Issue.Kind.COMPILE);
             List<Future<?>> jobs = new ArrayList<>();
             for (Branch b : bs) if (b.solo != null) jobs.add(pool.submit(() -> {
                 b.issues = b.changed.isEmpty() ? baseIssues : solo(b, base, baseIssues);
                 List<Issue> own = new ArrayList<>(fresh(b.issues, baseIssues, baseIssues, baseIssues));
                 // Without a full classpath, new uses of library types look like errors. Do not blame the branch for that.
-                if (incomplete || missesLibraries(b.solo, own)) own.removeIf(i -> i.kind() == Issue.Kind.COMPILE);
+                // The same goes for a base that already looks broken to us (generated sources, say), and for members
+                // that Lombok would have generated.
+                if (baseBroken || missesLibraries(b.solo, own)) own.removeIf(i -> i.kind() == Issue.Kind.COMPILE);
+                else if (own.stream().anyMatch(i -> i.kind() == Issue.Kind.COMPILE)) {
+                    Set<String> generated = lombokUsers(b.solo);
+                    if (own.removeIf(i -> i.kind() == Issue.Kind.COMPILE && generated.contains(i.at().get(0).path()))) lombok.set(true);
+                }
                 b.alone = own;
                 return null;
             }));
@@ -245,6 +267,31 @@ final class Engine {
         }
     }
 
+    /** Result of merging branches one after another: how many went in, and what is broken that no branch explains. */
+    private record Stack(int merged, List<Issue> found) {}
+
+    private Stack stack(List<Branch> bs, List<Integer> line, Snap base, List<Issue> baseIssues) throws IOException {
+        String tip = base.commit;
+        int n = 0;
+        for (int i : line) {
+            Git.Merge m = git.merge(tip, bs.get(i).solo.commit);
+            n++;
+            if (!m.clean()) return new Stack(n, List.of(text(m.conflicts())));
+            tip = m.commit();
+        }
+        if (n < 3) return new Stack(n, List.of());
+        // Every branch may bring its own known issues; anything beyond base plus those is new.
+        Map<String, Integer> known = count(baseIssues), limit = new HashMap<>(known);
+        for (int i : line) count(bs.get(i).issues).forEach((k, c) -> limit.merge(k, Math.max(0, c - known.getOrDefault(k, 0)), Integer::sum));
+        List<Issue> found = new ArrayList<>();
+        Map<String, Integer> seen = new HashMap<>();
+        for (Issue i : all(snap(tip), null)) {
+            if (i.kind() == Issue.Kind.COMPILE && javac.crashed().contains(Javac.name(i.at().get(0).path()))) continue;
+            if (seen.merge(i.key(), 1, Integer::sum) > limit.getOrDefault(i.key(), 0)) found.add(i);
+        }
+        return new Stack(n, found);
+    }
+
     /** Pick the largest set of branches that work together, then prove that the whole set really does. */
     private void plan(List<Branch> bs, List<Pair> pairs, Snap base, List<Issue> baseIssues, List<Integer> train, List<Held> held) throws IOException {
         int n = bs.size();
@@ -259,28 +306,25 @@ final class Engine {
         // Flyway wants migrations to arrive in version order.
         order.sort(Comparator.comparing((Integer i) -> newest(bs.get(i), base), Engine::compareVersions).thenComparing(i -> i));
 
-        Snap tip = base;
-        List<Issue> tipIssues = baseIssues;
-        for (int i : order) {
-            Branch b = bs.get(i);
-            Git.Merge m = git.merge(tip.commit, b.solo.commit);
-            List<Issue> found;
-            Snap next = null;
-            List<Issue> nextIssues = null;
-            if (!m.clean()) found = List.of(text(m.conflicts()));
-            else {
-                next = snap(m.commit());
-                // With at most two branches aboard the pair check already covered this.
-                if (train.size() < 2) { nextIssues = train.isEmpty() ? b.issues : null; found = List.of(); }
-                else {
-                    if (tipIssues == null) tipIssues = all(tip, null);
-                    nextIssues = all(next, null);
-                    found = fresh(nextIssues, tipIssues, b.issues, baseIssues);
-                }
+        // Pairs are already known to work, so check the whole train once. Only when that fails, look for the branch
+        // that breaks it: the last one of the shortest failing prefix.
+        List<Integer> line = order;
+        while (true) {
+            Stack all = stack(bs, line, base, baseIssues);
+            if (all.found.isEmpty()) break;
+            int good = Math.min(2, all.merged - 1), fails = all.merged;
+            Stack worst = all;
+            while (fails - good > 1) {
+                int mid = (good + fails) / 2;
+                Stack half = stack(bs, line.subList(0, mid), base, baseIssues);
+                if (half.found.isEmpty()) good = mid;
+                else { fails = mid; worst = half; }
             }
-            if (found.isEmpty()) { train.add(i); tip = next; tipIssues = nextIssues; }
-            else held.add(new Held(i, found, List.copyOf(train)));
+            held.add(new Held(line.get(fails - 1), worst.found, List.copyOf(line.subList(0, fails - 1))));
+            line = new ArrayList<>(line);
+            line.remove(fails - 1);
         }
+        train.addAll(line);
         for (int i = ok.nextSetBit(0); i >= 0; i = ok.nextSetBit(i + 1)) {
             if (best.get(i)) continue;
             List<Issue> why = new ArrayList<>();

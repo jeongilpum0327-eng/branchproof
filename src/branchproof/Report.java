@@ -43,6 +43,7 @@ final class Report {
                 .append(", ").append(plural(o.pairs().size(), "pair")).append(", ").append(plural(o.javaFiles(), "Java file")).append(", ")
                 .append(String.format(Locale.ROOT, "%.1fs", o.millis() / 1000.0)).append("\n");
         if (o.classpathIncomplete()) s.append("note: some libraries are not on the classpath; pass --classpath to check code that uses them more deeply\n");
+        if (engine.lombok.get()) s.append("note: Lombok is in use and its generated code is not visible here; a branch's own compile errors in such code are not reported\n");
         if (!engine.crashed().isEmpty()) s.append("note: this JDK's compiler crashed on ").append(String.join(", ", engine.crashed())).append("; code inside those methods was not checked\n");
         if (!o.train().isEmpty()) {
             s.append("\nSAFE TOGETHER, merge in this order\n");
@@ -204,6 +205,7 @@ final class Report {
             s.append("</section>");
         }
         if (o.classpathIncomplete()) s.append("<p class=note>Some libraries were not on the classpath. Problems that depend on library types may be missing here.</p>");
+        if (engine.lombok.get()) s.append("<p class=note>Lombok is in use and its generated code is not visible here. A branch's own compile errors in such code are not reported.</p>");
         if (!engine.crashed().isEmpty()) s.append("<p class=note>The compiler crashed on ").append(h(String.join(", ", engine.crashed()))).append(". Code inside those methods was not checked.</p>");
         try (InputStream in = Report.class.getResourceAsStream("report.html")) {
             return new String(in.readAllBytes(), StandardCharsets.UTF_8).replace("{{base}}", h(o.base())).replace("{{body}}", s);

@@ -32,6 +32,8 @@ final class Facts {
     final List<String> topLevel = new ArrayList<>();
     /** The file with method bodies, comments and spacing removed: all that other files can depend on. */
     String api;
+    /** Lombok adds members that only exist after its annotation processor has run. */
+    boolean lombok;
     Set<String> apiTokens;
     Set<String> tokens;
 
@@ -52,8 +54,9 @@ final class Facts {
         Facts f = new Facts();
         if (cu.getPackageName() != null) f.pkg = cu.getPackageName().toString();
         for (ImportTree i : cu.getImports()) {
-            if (i.isStatic()) continue;
             String q = i.getQualifiedIdentifier().toString();
+            f.lombok |= q.startsWith("lombok.");
+            if (i.isStatic()) continue;
             if (q.endsWith(".*")) f.starImports.add(q.substring(0, q.length() - 2));
             else f.imports.put(q.substring(q.lastIndexOf('.') + 1), q);
         }

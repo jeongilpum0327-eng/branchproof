@@ -19,9 +19,17 @@ JDK 17 이상, git 2.38 이상만 있으면 된다.
 ```
 branchproof                        # 아직 머지 안 된 로컬 브랜치 전부
 branchproof 'agent/*' --base main  # 일부만
+branchproof 'origin/*'           # 원격 브랜치. 방금 clone한 저장소에서는 기본으로 이걸 검사
 branchproof --worktrees            # 작업 중인 worktree. 커밋 안 한 것도 포함
 branchproof --prompts fixes/       # 보류된 브랜치마다 에이전트에게 줄 수정 지시문 생성
 branchproof --json -               # 스크립트용. 보류가 있으면 종료 코드 1
+```
+
+fork에서 온 PR은 브랜치로 먼저 받으면 된다.
+
+```
+git fetch origin pull/12/head:pr-12 pull/15/head:pr-15
+branchproof pr-12 pr-15
 ```
 
 라이브러리 경로를 주면 더 많이 잡는다.
@@ -57,7 +65,7 @@ branchproof --classpath @cp.txt
 | Conductor의 PR [#2094](https://github.com/conductor-oss/conductor/pull/2094)와 [#2046](https://github.com/conductor-oss/conductor/pull/2046), 2026년 12월 | 발견. 둘 다 Flyway V23을 추가하는데 git은 문제없이 머지함 |
 | Spring AI와 Apache Fineract의 최근 열린 PR 60개씩, 2026년 12월 (3,201쌍, classpath 없음) | 숨은 충돌 0건, 일반 git 충돌 27건, 오탐 1건. 옮겨진 파일 때문이었고 이후 고침 |
 | 데모 앱을 Spring Boot 3.5.7로 15가지 조합에서 빌드하고 실행 (`./verify-boot.sh`) | 15개 모두 예측대로. 충돌 4쌍은 깨졌고, base와 브랜치 9개와 안전 묶음은 정상 |
-| 단위 케이스 (`./test.sh`) | 36/36 |
+| 단위 케이스 (`./test.sh`) | 46/46 |
 
 80건은 한 종류의 변경만 쓴 것이라 현실의 모든 충돌에 대한 검출률은 아니다.
 
@@ -65,11 +73,12 @@ branchproof --classpath @cp.txt
 
 - boot, request 규칙은 소스를 읽고 판단한다. Flyway 버전 중복, 모호한 주입, 변수 이름만 다른 라우트는 실제로 띄운 Spring Boot 3.5.7 앱에서 한 건씩 확인했다. 완전히 같은 라우트와 컴포넌트, `@Bean`, 엔티티 이름 중복은 아직 확인하지 않았다.
 - 컴파일도 되고 부팅도 되는데 동작만 바뀐 경우는 못 잡는다. 테스트는 계속 필요하다.
-- 어노테이션 프로세서를 돌리지 않아서 Lombok, MapStruct가 만든 코드가 얽힌 오류는 놓칠 수 있다.
+- 어노테이션 프로세서를 돌리지 않아서 Lombok, MapStruct가 만든 코드가 얽힌 충돌은 놓칠 수 있다. 예를 들어 필드 이름을 바꿨는데 다른 브랜치가 옛 getter를 부르는 경우. 대신 Lombok이 만들었을 수 있는 코드 때문에 브랜치가 깨졌다고 하지는 않는다.
+- `db/migration` 아래 폴더들은 한 Flyway 이력으로 본다. 폴더 이름이 DB 종류거나, 여러 버전을 같이 쓰거나, 앱에서 `flyway.locations`를 설정했으면 따로 본다.
 - 상수로 만든 라우트, 모듈끼리 공유하는 빈은 검사하지 않는다.
 - 라이브러리가 없으면 `javac` 자체가 특정 파일에서 죽을 때가 있다. 주로 JDK 17과 21에서 그렇다. 그 파일의 메서드 내용만 빼고 계속 검사하고, 어떤 파일인지 결과에 표시한다.
 - Kotlin은 지원하지 않는다.
-- 실행할 때마다 base 전체 컴파일부터 한다. commons-lang, 2코어, 브랜치 1개 기준으로 `--no-tests`는 약 7초, JUnit 없이 테스트까지 포함하면 약 25초 걸린다. Spring AI(파일 1,665개)는 브랜치 60개에 13분, Fineract(5,945개)는 60개에 30분 걸렸다.
+- 실행할 때마다 base 전체 컴파일부터 한다. commons-lang, 2코어, 브랜치 1개 기준으로 `--no-tests`는 약 7초, JUnit 없이 테스트까지 포함하면 약 25초 걸린다. Spring AI(파일 1,665개)는 브랜치 60개에 6분, Fineract(5,945개)는 60개에 15분 걸렸다.
 
 ## 라이선스
 

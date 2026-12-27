@@ -5,15 +5,17 @@ import java.nio.file.*;
 import java.util.*;
 
 public final class Main {
-    static final String VERSION = "0.1.0";
+    static final String VERSION = "0.1.3";
     private static final String HELP = """
             branchproof %s - find branches that merge cleanly but break together
 
             usage: branchproof [options] [branch or glob ...]
-              With no branches, every local branch not yet merged into the base is checked.
+              With no branches, every local branch not yet merged into the base is checked. If there are
+              none, as in a fresh clone, the 20 most recently updated remote branches are.
+              Remote branches can be named too: origin/feature or 'origin/*'.
 
               -C <dir>            repository (default: current directory)
-              --base <ref>        branch everything lands on (default: main or master)
+              --base <ref>        branch everything lands on (default: the remote's default branch, main or master)
               --worktrees         check every git worktree as it is now, uncommitted work included
               --classpath <cp>    library jars, or @file containing them (finds more, see README)
               --source <n>        Java language level (default: that of the running JDK)
@@ -41,7 +43,7 @@ public final class Main {
         System.exit(code);
     }
 
-    private static int run(String[] argv) throws IOException {
+    static int run(String[] argv) throws IOException {
         Path dir = Path.of("");
         String base = null, cp = null, source = null, html = null, json = null, prompts = null;
         boolean worktrees = false, tests = true;
@@ -78,10 +80,10 @@ public final class Main {
             cp = Files.readString(f).strip();
         }
         try (Git git = new Git(dir.toAbsolutePath())) {
-            if (base == null) base = git.run(git.repo, Map.of(), "rev-parse", "--verify", "--quiet", "main").code() == 0 ? "main" : "master";
+            if (base == null) base = defaultBase(git);
             String baseCommit = git.commit(base);
             List<Engine.Branch> bs = worktrees ? worktrees(git, base, want) : branches(git, base, want);
-            if (bs.isEmpty()) { System.out.println("branchproof: no branches to check against " + base); return 0; }
+            if (bs.isEmpty()) { System.out.println("branchproof: nothing to check, every branch is already in " + base + " (try git fetch)"); return 0; }
             // An empty classpath would make javac fall back to the current directory.
             Javac javac = new Javac(git, cp == null || cp.isEmpty() ? "/branchproof-no-classpath" : cp, source);
             Engine engine = new Engine(git, javac, threads, tests);
@@ -109,16 +111,49 @@ public final class Main {
         Files.writeString(p, s);
     }
 
+    private static String defaultBase(Git git) throws IOException {
+        List<String> tries = new ArrayList<>();
+        Git.Result head = git.run(git.repo, Map.of(), "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD");
+        if (head.code() == 0) {
+            String remote = head.out().trim();
+            tries.add(remote.replaceFirst("^origin/", ""));
+            tries.add(remote);
+        }
+        tries.addAll(List.of("main", "master"));
+        for (String t : tries)
+            if (git.run(git.repo, Map.of(), "rev-parse", "--verify", "--quiet", t + "^{commit}").code() == 0) return t;
+        throw new UserError("cannot tell which branch is the base; pass --base");
+    }
+
+    private static List<String> refs(Git git, String... args) throws IOException {
+        List<String> cmd = new ArrayList<>(List.of("for-each-ref", "--format=%(symref)%(refname)"));
+        cmd.addAll(List.of(args));
+        // Symbolic refs such as origin/HEAD print their target first and are dropped here.
+        return git.must(cmd.toArray(String[]::new)).lines().filter(l -> l.indexOf("refs/", 1) < 0)
+                .map(l -> l.replaceFirst("^refs/(heads|remotes)/", "")).toList();
+    }
+
     private static List<Engine.Branch> branches(Git git, String base, List<String> want) throws IOException {
-        List<String> all = git.must("for-each-ref", "--format=%(refname:short)", "refs/heads").lines().toList();
+        List<String> all = refs(git, "refs/heads", "refs/remotes");
+        // The base also exists as origin/main; comparing it with itself is noise.
+        String baseName = base.replaceFirst("^[^/]+/(?=(main|master|develop)$)", "");
+        Set<String> remotes = new HashSet<>(git.must("remote").lines().toList());
         Set<String> names = new LinkedHashSet<>();
         if (want.isEmpty()) {
-            git.must("for-each-ref", "--no-merged=" + base, "--format=%(refname:short)", "refs/heads").lines().forEach(names::add);
+            names.addAll(refs(git, "--no-merged=" + base, "refs/heads"));
+            names.remove(base);
+            if (names.isEmpty()) {
+                List<String> remote = new ArrayList<>(refs(git, "--no-merged=" + base, "--sort=-committerdate", "refs/remotes"));
+                remote.removeIf(n -> isBase(n, baseName, remotes));
+                names.addAll(remote.subList(0, Math.min(20, remote.size())));
+                if (!names.isEmpty()) System.err.println("branchproof: no unmerged local branches; checking "
+                        + (remote.size() > 20 ? "the 20 most recently updated of " + remote.size() : "" + remote.size()) + " remote branches");
+            }
         } else for (String w : want) {
             if (w.contains("*")) {
                 String re = "\\Q" + w.replace("*", "\\E.*\\Q") + "\\E";
-                List<String> hit = all.stream().filter(b -> b.matches(re)).toList();
-                if (hit.isEmpty()) throw new UserError("no local branch matches " + w);
+                List<String> hit = all.stream().filter(b -> b.matches(re) && !isBase(b, baseName, remotes)).toList();
+                if (hit.isEmpty()) throw new UserError("no branch matches " + w + " (for remote branches: 'origin/*', after git fetch)");
                 names.addAll(hit);
             } else names.add(w);
         }
@@ -126,6 +161,11 @@ public final class Main {
         List<Engine.Branch> r = new ArrayList<>();
         for (String n : names) r.add(new Engine.Branch(n, git.commit(n)));
         return r;
+    }
+
+    private static boolean isBase(String branch, String base, Set<String> remotes) {
+        int slash = branch.indexOf('/');
+        return branch.equals(base) || slash > 0 && remotes.contains(branch.substring(0, slash)) && branch.substring(slash + 1).equals(base);
     }
 
     private static List<Engine.Branch> worktrees(Git git, String base, List<String> want) throws IOException {

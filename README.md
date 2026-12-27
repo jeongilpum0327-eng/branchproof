@@ -32,9 +32,17 @@ Needs a JDK 17+ and git 2.38+. There are no other dependencies.
 ```
 branchproof                        # every unmerged local branch
 branchproof 'agent/*' --base main  # some branches
+branchproof 'origin/*'           # remote branches; also what a fresh clone checks by default
 branchproof --worktrees            # live worktrees, uncommitted work included
 branchproof --prompts fixes/       # one fix instruction per held branch, for a coding agent
 branchproof --json -               # for scripts; exit code is 1 when anything is held
+```
+
+Pull requests from forks can be fetched as branches first:
+
+```
+git fetch origin pull/12/head:pr-12 pull/15/head:pr-15
+branchproof pr-12 pr-15
 ```
 
 Branchproof works without your libraries, but sees more with them:
@@ -70,7 +78,7 @@ It compiles only files that both branches can reach, following type names throug
 | Pull requests [#2094](https://github.com/conductor-oss/conductor/pull/2094) and [#2046](https://github.com/conductor-oss/conductor/pull/2046) of Conductor, December 2026 | found: both add a Flyway migration V23, and git merges them cleanly |
 | Pull requests of Spring AI and Apache Fineract, the 60 most recent open ones each, December 2026 (3,201 pairs, no classpath) | no hidden conflict; 27 ordinary git conflicts; 1 false alarm, caused by a moved file and since fixed |
 | Build and start the demo shop on Spring Boot 3.5.7 in 15 combinations (`./verify-boot.sh`) | all 15 behaved as predicted: 4 broken pairs failed, 9 single branches, the base and the safe set started |
-| Unit cases (`./test.sh`) | 36 of 36 |
+| Unit cases (`./test.sh`) | 46 of 46 |
 
 The 80 cases use one kind of change. They are not a detection rate for all real-world conflicts. Reproduce with `test/branchproof/Bench.java`.
 
@@ -78,11 +86,12 @@ The 80 cases use one kind of change. They are not a detection rate for all real-
 
 - Boot and request rules read source code. Flyway versions, ambiguous injection and routes that differ in variable names were confirmed on a running Spring Boot 3.5.7 application, one case each. Identical routes and duplicate component, `@Bean` and entity names have not been.
 - Changes in behaviour that still compile and start are not detected. Keep your tests.
-- Annotation processors do not run, so errors that involve generated code (Lombok, MapStruct) can be missed.
+- Annotation processors do not run, so conflicts that involve generated code (Lombok, MapStruct) can be missed, such as a renamed field whose getter another branch calls. A branch is never called broken over code Lombok may have generated.
+- Folders below `db/migration` count as one Flyway history, unless they are named after databases, share several versions, or the application configures `flyway.locations`.
 - Routes built from constants, and beans shared between modules, are not checked.
 - When libraries are missing, `javac` itself can crash on a file, mostly on JDK 17 and 21. Branchproof carries on without the method bodies of that file and names it in the output.
 - Kotlin is not supported.
-- Every run starts with a complete build of the base. For commons-lang on 2 cores, one branch takes about 7 s with `--no-tests`, and about 25 s with tests when JUnit is not on the classpath. 60 branches of Spring AI (1,665 files) took 13 minutes and 60 of Fineract (5,945 files) took 30.
+- Every run starts with a complete build of the base. For commons-lang on 2 cores, one branch takes about 7 s with `--no-tests`, and about 25 s with tests when JUnit is not on the classpath. 60 branches of Spring AI (1,665 files) took 6 minutes and 60 of Fineract (5,945 files) took 15.
 
 ## License
 
