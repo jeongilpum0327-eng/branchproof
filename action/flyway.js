@@ -44,12 +44,30 @@ function clashes(mine, others, known, configured) {
   return r;
 }
 
-/** Next unused whole number for a folder, written the way the clashing file writes it. */
+/** Next unused version for a folder, written the way the clashing file writes it: V9 to V10, V1.147.0 to V1.148.0. */
 function nextFree(m, all) {
-  if (!/^\d+$/.test(m.raw)) return null;
-  const used = all.filter((x) => x.dir === m.dir || (m.root && x.root === m.root)).map((x) => BigInt(x.version.split('.')[0]));
-  const max = used.reduce((a, b) => (b > a ? b : a), BigInt(m.version));
-  return String(max + 1n).padStart(m.raw.length, '0');
+  if (!/^\d+([._]\d+)*$/.test(m.raw)) return null;
+  const mine = m.raw.split(/[._]/);
+  const near = all.filter((x) => x.dir === m.dir || (m.root && x.root === m.root));
+  const pad = (n, like) => String(n).padStart(like.length, '0');
+  if (mine.length === 1) {
+    const used = near.map((x) => BigInt(x.version.split('.')[0]));
+    return pad(used.reduce((a, b) => (b > a ? b : a), BigInt(m.version)) + 1n, m.raw);
+  }
+  const numbers = (x) => x.version.split('.').map(BigInt);
+  const at = (v, i) => (i < v.length ? v[i] : 0n);
+  const differ = (a, b) => { let i = 0; while (at(a, i) === at(b, i)) i++; return i; };
+  const used = [...new Set([m, ...near].map((x) => x.version))].map((v) => numbers({ version: v }))
+    .sort((a, b) => { const i = differ(a, b); return at(a, i) < at(b, i) ? -1 : 1; });
+  // Count up the part that this project usually counts up. Without a history, the last part that is not zero.
+  const last = used[used.length - 1];
+  const steps = used.slice(-10).map((v, i, l) => (i ? differ(l[i - 1], v) : -1)).filter((i) => i >= 0 && i < mine.length);
+  const count = (i) => steps.filter((x) => x === i).length;
+  const part = steps.length ? steps.reduce((a, b) => (count(b) >= count(a) ? b : a)) : Math.min(last.length, mine.length) - 1;
+  // Only a part written with a leading zero has a fixed width.
+  const text = mine.map((old, i) => pad(i < part ? at(last, i) : i === part ? at(last, i) + 1n : 0n, /^0\d/.test(old) ? old : ''));
+  const marks = m.raw.match(/[._]/g);
+  return text.map((x, i) => x + (marks[i] || '')).join('');
 }
 
 // --- GitHub ---

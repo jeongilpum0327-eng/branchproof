@@ -135,3 +135,21 @@ test('a missing permission is explained', async () => {
   assert.match(r.out, /pull-requests: read/);
 });
 test('server hiccups are retried', async () => assert.equal((await run({ pulls: two, pr: 2, flaky: 1 })).code, 1));
+test('versions with dots get a next free number too', async () => {
+  const next = async (base, mine) => {
+    const r = await run({ base: base.map((v) => `${D}V${v}__x.sql`), pulls: [{ number: 1, add: [`${D}V${mine}__a.sql`] }, { number: 2, add: [`${D}V${mine}__b.sql`] }], pr: 2 });
+    assert.equal(r.code, 1);
+    return (/next free number is V([\w.]*\w)\./.exec(r.out) || [])[1];
+  };
+  assert.equal(await next(['1.145.0', '1.146.0'], '1.147.0'), '1.148.0');
+  // This project counts up the second part, also right after a new major version.
+  assert.equal(await next(['1.7.0', '1.8.0', '1.9.0'], '2.0.0'), '2.1.0');
+  assert.equal(await next(['1.9.0', '2.0.0'], '2.0.0.1'), '2.0.0.2');
+  assert.equal(await next(['1.1', '1.2'], '1.3'), '1.4');
+  assert.equal(await next(['1_1', '1_2'], '1_3'), '1_4');
+  assert.equal(await next(['1.08', '1.09'], '1.09'), '1.10');
+  assert.equal(await next([], '1.147.0'), '1.148.0');
+  // Something higher than the clash is already there.
+  assert.equal(await next(['1.145.0', '1.146.0', '1.147.0', '1.150.0'], '1.147.0'), '1.151.0');
+  assert.equal(await next(['8'], '9'), '10');
+});

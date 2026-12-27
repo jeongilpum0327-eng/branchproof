@@ -71,7 +71,7 @@ jobs:
   flyway:
     runs-on: ubuntu-latest
     steps:
-      - uses: jeongilpum0327-eng/branchproof@v0.2.3
+      - uses: jeongilpum0327-eng/branchproof@v0.2.4
 ```
 
 Start it by hand from the Actions tab to list every clash that is open right now. It only reads file names through the GitHub API: no checkout, no build, no comments, no write access. Set `mode: warn` under `with:` to report without failing.
@@ -102,7 +102,7 @@ It compiles only files that both branches can reach, following type names throug
 | Pull requests [#2094](https://github.com/conductor-oss/conductor/pull/2094) and [#2046](https://github.com/conductor-oss/conductor/pull/2046) of Conductor, December 2026 | found: both add a Flyway migration V23, and git merges them cleanly |
 | Pull requests of Spring AI and Apache Fineract, the 60 most recent open ones each, December 2026 (3,201 pairs, no classpath) | no hidden conflict; 27 ordinary git conflicts; 1 false alarm, caused by a moved file and since fixed |
 | Build and start the demo shop on Spring Boot 3.5.7 in 15 combinations (`./verify-boot.sh`) | all 15 behaved as predicted: 4 broken pairs failed, 9 single branches, the base and the safe set started |
-| Unit cases (`./test.sh`) | 61 of 61, and 20 of 20 for the action |
+| Unit cases (`./test.sh`) | 61 of 61, and 21 of 21 for the action |
 
 The 80 cases use one kind of change. They are not a detection rate for all real-world conflicts. Reproduce with `test/branchproof/Bench.java`.
 
