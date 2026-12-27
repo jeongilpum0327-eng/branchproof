@@ -30,13 +30,18 @@ final class Facts {
     /** Simple names of every type declared here (nested ones too). */
     final Set<String> declares = new HashSet<>();
     final List<String> topLevel = new ArrayList<>();
-    /** The file with method bodies, comments and spacing removed: all that other files can depend on. */
+    /** The file without method bodies. Otherwise untouched, because it has to compile in place of the file. */
     String api;
     /** Lombok adds members that only exist after its annotation processor has run. */
     boolean lombok;
-    Set<String> apiTokens;
+    /** All that other files can depend on: no private members, no initial values except constants, only imports that matter. */
+    String shape;
+    Set<String> shapeTokens;
     Set<String> tokens;
+    /** Dotted names that could belong to the JDK, such as java.sql.Date. */
+    final Set<String> platform = new HashSet<>();
 
+    private static final Pattern PLATFORM = Pattern.compile("\\b(?:java|javax|jdk|sun|com\\.sun|org\\.w3c|org\\.xml|org\\.ietf|netscape)(?:\\.\\w+)+");
     private static final Pattern IDENT = Pattern.compile("[\\p{L}_$][\\p{L}\\p{N}_$]*");
     private static final Pattern NOISE = Pattern.compile("\"\"\"[\\s\\S]*?\"\"\"|\"(?:\\\\.|[^\"\\\\\\n])*\"|'(?:\\\\.|[^'\\\\\\n])*'|//[^\\n]*|/\\*[\\s\\S]*?\\*/");
 
@@ -61,28 +66,45 @@ final class Facts {
             else f.imports.put(q.substring(q.lastIndexOf('.') + 1), q);
         }
         SourcePositions pos = trees.getSourcePositions();
-        List<long[]> bodies = new ArrayList<>();
+        List<long[]> bodies = new ArrayList<>(), hidden = new ArrayList<>();
         for (Tree t : cu.getTypeDecls()) if (t instanceof ClassTree c) {
             f.topLevel.add(c.getSimpleName().toString());
-            f.addType(c, "", cu, pos, bodies);
+            f.addType(c, "", cu, pos, bodies, hidden);
         }
+        f.api = cut(src, bodies, "{}");
 
-        StringBuilder api = new StringBuilder();
-        int at = 0;
-        bodies.sort(Comparator.comparingLong(b -> b[0]));
-        for (long[] b : bodies) {
-            if (b[0] < at) continue;
-            api.append(src, at, (int) b[0]).append("{}");
-            at = (int) b[1];
+        hidden.addAll(bodies);
+        for (ImportTree i : cu.getImports()) range(i, cu, pos, hidden);
+        String visible = stripComments(cut(src, hidden, ";")).replaceAll("\\s+", " ");
+        f.shapeTokens = idents(visible);
+        // An import only matters to others when the name it brings in is part of the shape.
+        StringBuilder used = new StringBuilder();
+        for (ImportTree i : cu.getImports()) {
+            String q = i.getQualifiedIdentifier().toString(), last = q.substring(q.lastIndexOf('.') + 1);
+            if (!last.equals("*") && !f.shapeTokens.contains(last)) continue;
+            used.append(i.isStatic() ? "static " : "").append(q).append(';');
+            if (i.isStatic()) f.shapeTokens.addAll(idents(q));
         }
-        api.append(src.substring(at));
-        f.api = stripComments(api.toString()).replaceAll("\\s+", " ");
-        f.apiTokens = idents(f.api);
+        f.shape = used + visible;
         f.tokens = idents(src);
+        for (Matcher m = PLATFORM.matcher(src); m.find(); ) f.platform.add(m.group());
         return f;
     }
 
-    private void addType(ClassTree c, String outer, CompilationUnitTree cu, SourcePositions pos, List<long[]> bodies) {
+    /** Replace the given ranges of a text; ranges inside an earlier one are skipped. */
+    private static String cut(String src, List<long[]> ranges, String with) {
+        StringBuilder r = new StringBuilder();
+        int at = 0;
+        ranges.sort(Comparator.<long[]>comparingLong(x -> x[0]).thenComparingLong(x -> -x[1]));
+        for (long[] x : ranges) {
+            if (x[0] < at) continue;
+            r.append(src, at, (int) x[0]).append(with);
+            at = (int) x[1];
+        }
+        return r.append(src.substring(at)).toString();
+    }
+
+    private void addType(ClassTree c, String outer, CompilationUnitTree cu, SourcePositions pos, List<long[]> bodies, List<long[]> hidden) {
         String simple = c.getSimpleName().toString();
         String nested = outer.isEmpty() ? simple : outer + "." + simple;
         declares.add(simple);
@@ -92,15 +114,22 @@ final class Facts {
         for (Tree t : c.getImplementsClause()) supers.add(raw(t));
         List<Method> methods = new ArrayList<>();
         List<Param> auto = new ArrayList<>(), finals = new ArrayList<>();
+        // Fields of a record are private in the syntax tree but define its constructor and accessors.
+        boolean record = c.getKind() == Tree.Kind.RECORD;
         for (Tree m : c.getMembers()) {
-            if (m instanceof ClassTree n) addType(n, nested, cu, pos, bodies);
+            if (!record && m instanceof MethodTree x && isPrivate(x.getModifiers())) range(x, cu, pos, hidden);
+            if (!record && m instanceof VariableTree x) {
+                if (isPrivate(x.getModifiers())) range(x, cu, pos, hidden);
+                else if (x.getInitializer() != null && !maybeConstant(x, iface) && !(x.getInitializer() instanceof NewClassTree && c.getKind() == Tree.Kind.ENUM)) range(x.getInitializer(), cu, pos, hidden);
+            }
+            if (m instanceof ClassTree n) addType(n, nested, cu, pos, bodies, hidden);
             else if (m instanceof MethodTree mt) {
-                if (mt.getBody() != null) body(mt.getBody(), cu, pos, bodies);
+                if (mt.getBody() != null) range(mt.getBody(), cu, pos, bodies);
                 List<Param> ps = new ArrayList<>();
                 for (VariableTree v : mt.getParameters()) ps.add(param(v, cu, pos));
                 methods.add(new Method(mt.getName().toString(), mt.getReturnType() == null ? "" : raw(mt.getReturnType()),
                         anns(mt.getModifiers()), ps, mt.getReturnType() == null, line(mt, cu, pos)));
-            } else if (m instanceof BlockTree b) body(b, cu, pos, bodies);
+            } else if (m instanceof BlockTree b) range(b, cu, pos, bodies);
             else if (m instanceof VariableTree v) {
                 Param p = param(v, cu, pos);
                 var flags = v.getModifiers().getFlags();
@@ -114,7 +143,15 @@ final class Facts {
                 anns(c.getModifiers()), supers, methods, auto, finals, line(c, cu, pos)));
     }
 
-    private static void body(Tree b, CompilationUnitTree cu, SourcePositions pos, List<long[]> out) {
+    private static boolean isPrivate(ModifiersTree m) { return m.getFlags().contains(javax.lang.model.element.Modifier.PRIVATE); }
+
+    /** The value of a compile-time constant can matter elsewhere, for example in a switch or an annotation. */
+    private static boolean maybeConstant(VariableTree v, boolean iface) {
+        return (iface || v.getModifiers().getFlags().contains(javax.lang.model.element.Modifier.FINAL))
+                && v.getType() != null && (v.getType() instanceof PrimitiveTypeTree || v.getType().toString().endsWith("String"));
+    }
+
+    private static void range(Tree b, CompilationUnitTree cu, SourcePositions pos, List<long[]> out) {
         long s = pos.getStartPosition(cu, b), e = pos.getEndPosition(cu, b);
         if (s >= 0 && e > s) out.add(new long[]{s, e});
     }

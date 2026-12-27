@@ -58,7 +58,7 @@ jobs:
   flyway:
     runs-on: ubuntu-latest
     steps:
-      - uses: jeongilpum0327-eng/branchproof@v0.2.1
+      - uses: jeongilpum0327-eng/branchproof@v0.2.2
 ```
 
 Actions 탭에서 직접 실행하면 지금 겹치는 것을 전부 보여준다. GitHub API로 파일 이름만 읽는다. 체크아웃, 빌드, 댓글, 쓰기 권한이 없다. 실패시키지 않고 알려주기만 하려면 `with:` 아래에 `mode: warn`을 넣는다.
@@ -89,7 +89,7 @@ Actions 탭에서 직접 실행하면 지금 겹치는 것을 전부 보여준�
 | Conductor의 PR [#2094](https://github.com/conductor-oss/conductor/pull/2094)와 [#2046](https://github.com/conductor-oss/conductor/pull/2046), 2026년 12월 | 발견. 둘 다 Flyway V23을 추가하는데 git은 문제없이 머지함 |
 | Spring AI와 Apache Fineract의 최근 열린 PR 60개씩, 2026년 12월 (3,201쌍, classpath 없음) | 숨은 충돌 0건, 일반 git 충돌 27건, 오탐 1건. 옮겨진 파일 때문이었고 이후 고침 |
 | 데모 앱을 Spring Boot 3.5.7로 15가지 조합에서 빌드하고 실행 (`./verify-boot.sh`) | 15개 모두 예측대로. 충돌 4쌍은 깨졌고, base와 브랜치 9개와 안전 묶음은 정상 |
-| 단위 케이스 (`./test.sh`) | 52/52, Action은 20/20 |
+| 단위 케이스 (`./test.sh`) | 60/60, Action은 20/20 |
 
 80건은 한 종류의 변경만 쓴 것이라 현실의 모든 충돌에 대한 검출률은 아니다.
 
@@ -102,7 +102,8 @@ Actions 탭에서 직접 실행하면 지금 겹치는 것을 전부 보여준�
 - 상수로 만든 라우트, 모듈끼리 공유하는 빈은 검사하지 않는다.
 - 라이브러리가 없으면 `javac` 자체가 특정 파일에서 죽을 때가 있다. 주로 JDK 17과 21에서 그렇다. 그 파일의 메서드 내용만 빼고 계속 검사하고, 어떤 파일인지 결과에 표시한다.
 - Kotlin은 지원하지 않는다.
-- 실행할 때마다 base 전체 컴파일부터 한다. commons-lang, 2코어, 브랜치 1개 기준으로 `--no-tests`는 약 7초, JUnit 없이 테스트까지 포함하면 약 25초 걸린다. Spring AI(파일 1,665개)는 브랜치 60개에 6분, Fineract(5,945개)는 60개에 15분 걸렸다.
+- 실행할 때마다 base 전체 컴파일부터 한다. commons-lang, 2코어, 브랜치 1개 기준으로 `--no-tests`는 약 7초, JUnit 없이 테스트까지 포함하면 약 25초 걸린다. 같은 컴퓨터에서 Spring AI(파일 1,665개)는 브랜치 60개에 3분, Fineract(5,945개)는 60개에 7분, DataHub(테스트 포함 6,123개)는 14개에 6분 걸렸다.
+- 큰 프로젝트는 메모리가 필요하다. DataHub는 2GB로도 돌았고, 더 주면 빨라진다. `JAVA_TOOL_OPTIONS=-Xmx4g`로 늘린다.
 
 ## 라이선스
 

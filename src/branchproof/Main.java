@@ -5,7 +5,7 @@ import java.nio.file.*;
 import java.util.*;
 
 public final class Main {
-    static final String VERSION = "0.2.1";
+    static final String VERSION = "0.2.2";
     private static final String HELP = """
             branchproof %s - find branches that merge cleanly but break together
 
@@ -23,7 +23,7 @@ public final class Main {
               --html <file>       write a report page
               --json <file>       write machine-readable results ("-" for stdout)
               --prompts <dir>     write one fix instruction per held branch, ready for a coding agent
-              --threads <n>       parallel checks (default: number of CPUs)
+              --threads <n>       parallel checks (default: number of CPUs, fewer when memory is short)
 
             exit code: 0 all branches work together, 1 something is held back, 2 could not run
             """.formatted(VERSION);
@@ -35,7 +35,11 @@ public final class Main {
         } catch (UserError e) {
             System.err.println("branchproof: " + e.getMessage());
             code = 2;
-        } catch (IOException | RuntimeException e) {
+        } catch (IOException | RuntimeException | OutOfMemoryError e) {
+            for (Throwable t = e; t != null; t = t.getCause()) if (t instanceof OutOfMemoryError) {
+                System.err.println("branchproof: out of memory. Give it more with JAVA_TOOL_OPTIONS=-Xmx4g, or use --threads 1 or --no-tests");
+                System.exit(2);
+            }
             System.err.println("branchproof: internal error, please report this");
             e.printStackTrace();
             code = 2;
@@ -47,7 +51,8 @@ public final class Main {
         Path dir = Path.of("");
         String base = null, cp = null, source = null, html = null, json = null, prompts = null;
         boolean worktrees = false, tests = true;
-        int threads = Runtime.getRuntime().availableProcessors();
+        // Each thread runs its own compiler, which wants several hundred megabytes on a big project.
+        int threads = (int) Math.max(1, Math.min(Runtime.getRuntime().availableProcessors(), Runtime.getRuntime().maxMemory() / (600L << 20)));
         List<String> want = new ArrayList<>();
         for (Iterator<String> it = List.of(argv).iterator(); it.hasNext(); ) {
             String a = it.next();

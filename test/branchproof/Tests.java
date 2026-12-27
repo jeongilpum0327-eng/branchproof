@@ -100,6 +100,25 @@ public final class Tests {
         expect("return type reached through a call chain", "COMPILE",
                 files(C + "A.java", cls("", "class A { B b() { return null; } }"), C + "B.java", cls("", "class B { int v; }")),
                 files(C + "B.java", cls("", "class B { int w; }")), files(C + "Use.java", cls("", "class Use { int x = new A().b().v; }")));
+        expect("constant changed in one branch, duplicated in a switch by the other", "COMPILE",
+                files(C + "K.java", cls("", "class K { static final int A = 1; static final int B = 2; }")),
+                files(C + "K.java", cls("", "class K { static final int A = 2; static final int B = 2; }")),
+                files(C + "Use.java", cls("", "class Use { int m(int i) { switch (i) { case K.A: return 1; case K.B: return 2; default: return 0; } } }")));
+        expect("record component removed vs used", "COMPILE", files(C + "R.java", cls("", "record R(int a, int b) { }")),
+                files(C + "R.java", cls("", "record R(int a) { }")), files(C + "Use.java", cls("", "class Use { int m(R r) { return r.b(); } }")));
+        expect("import switched to another type of the same name", "COMPILE",
+                files("src/main/java/p/T.java", "package p; public class T { public int v; }", "src/main/java/q/T.java", "package q; public class T { }", C + "H.java", cls("import p.T;", "class H { T get() { return null; } }")),
+                files(C + "H.java", cls("import q.T;", "class H { T get() { return null; } }")), files(C + "Use.java", cls("", "class Use { int x = new H().get().v; }")));
+        expect("private member changed", "", files(C + "Svc.java", svc, C + "P.java", cls("", "class P { private int a; }")),
+                files(C + "P.java", cls("", "class P { private long b; private Svc s() { return null; } }")), files(C + "Use.java", cls("", "class Use { P p; }")));
+        String q3 = "\"\"\"";
+        String block = cls("", "@interface Q { String value(); }\ninterface Repo { // it's fine\n @Q(" + q3 + "\n  select \"x\" // y\n  from t\n " + q3 + ")\n int find(int a);\n int other();\n}");
+        expect("text blocks survive in files that are only read", "", files(C + "Repo.java", block, C + "Use.java", cls("", "class Use { Repo r; int m() { return 0; } }"), C + "Svc.java", svc),
+                files(C + "Svc.java", svc.replace("get(int i)", "get(int i, int j)")), files(C + "Use.java", cls("", "class Use { Repo r; int m() { return r.find(1); } }")));
+        check("text blocks survive in a branch checked alone", () -> {
+            Engine.Outcome o = outcome(files(C + "Repo.java", block), files(C + "Use.java", cls("", "class Use { int m(Repo r) { return r.find(1); } }")));
+            return o.branches().get(0).alone.isEmpty() ? null : "" + o.branches().get(0).alone;
+        });
         expect("nested type reached through a subclass", "COMPILE",
                 files(C + "Out.java", cls("", "class Out { static class In { int v; } }"), C + "Sub.java", cls("", "class Sub extends Out { }")),
                 files(C + "Out.java", cls("", "class Out { static class In { int w; } }")), files(C + "Use.java", cls("", "class Use extends Sub { int m(In i) { return i.v; } }")));
@@ -121,6 +140,15 @@ public final class Tests {
         expect("moved file still reports real breakage", "COMPILE", files("m1/" + C + "Repo.java", repo, "m1/" + C + "Svc.java", svc),
                 files("m1/" + C + "Repo.java", null, "m2/" + C + "Repo.java", repo, "m1/" + C + "Svc.java", svc.replace("get(", "fetch(")),
                 files("m1/" + C + "Repo.java", repo.replace("int x4();", "int x4();\n  int Z = new Svc().get(1);")));
+        String wild = "class %s { void m(java.util.List<? extends Number> l) { gone(l.get(0)); } }";
+        expect("numbered types in old errors do not look new", "", files(C + "Svc.java", svc, C + "Wild.java", cls("", wild.formatted("Wild"))),
+                files(C + "Svc.java", svc.replace("int get", "long get"), C + "A1.java", cls("", "class A1 { void m(java.util.List<?> l) { Object o = l.get(0); } }")),
+                files(C + "A2.java", cls("", "class A2 { void m(java.util.List<?> l) { Object o = l.get(0); } }")));
+        check("numbered types do not hold back a train", () -> {
+            Map<String, String> b0 = files(C + "Wild.java", cls("", wild.formatted("Wild")));
+            Engine.Outcome o = outcome(b0, files(C + "A1.java", cls("", "class A1 { void m(java.util.List<?> l) { Object o = l.get(0); } }")), files(C + "A2.java", cls("", "class A2 { void m(java.util.List<?> l) { Object o = l.get(0); } }")), files(C + "A3.java", cls("", "class A3 { }")));
+            return o.train().size() == 3 ? null : "held " + o.held();
+        });
         expect("text that looks like comments", "", files(C + "S.java", cls("", "class S { String u = \"http://x/*\"; }")),
                 files(C + "S.java", cls("", "class S { String u = \"http://y/*\"; }")), files(C + "Use.java", cls("", "class Use { String s = new S().u; }")));
 
