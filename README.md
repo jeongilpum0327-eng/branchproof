@@ -71,12 +71,19 @@ jobs:
   flyway:
     runs-on: ubuntu-latest
     steps:
-      - uses: jeongilpum0327-eng/branchproof@v0.2.4
+      - uses: jeongilpum0327-eng/branchproof@v0.3.0
 ```
 
-Start it by hand from the Actions tab to list every clash that is open right now. It only reads file names through the GitHub API: no checkout, no build, no comments, no write access. Set `mode: warn` under `with:` to report without failing.
+Start it by hand from the Actions tab to list every clash that is open right now. It reads file names, and Flyway settings when they matter, through the GitHub API: no checkout, no build, no comments, no write access. Set `mode: warn` under `with:` to report without failing.
 
-The older pull request keeps its number and only gets a warning, so that not both have to change. A check does not run again by itself when another pull request changes; push or re-run it. It looks at duplicate versions only, not at migrations that land out of order.
+The older pull request keeps its number and only gets a warning, so that not both have to change. A check does not run again by itself when another pull request changes; push or re-run it.
+
+It also looks at the order, because a database that has run V10 refuses a V9 that arrives later:
+
+- V10 is already on the base branch and this pull request adds V9: a warning. It is no failure by default, since both may still ship in one release. Use `order: fail` to stop it, or `order: off`.
+- V9 waits in another open pull request while this one adds V10: a remark in the job summary about which has to be released first.
+
+It says nothing about order when `outOfOrder` is switched on in an application, Flyway or `*Flyway*.java` file, or when versions are dates. If `outOfOrder` is set anywhere else, use `order: off`.
 
 ## What it finds
 
@@ -102,7 +109,7 @@ It compiles only files that both branches can reach, following type names throug
 | Pull requests [#2094](https://github.com/conductor-oss/conductor/pull/2094) and [#2046](https://github.com/conductor-oss/conductor/pull/2046) of Conductor, December 2026 | found: both add a Flyway migration V23, and git merges them cleanly |
 | Pull requests of Spring AI and Apache Fineract, the 60 most recent open ones each, December 2026 (3,201 pairs, no classpath) | no hidden conflict; 27 ordinary git conflicts; 1 false alarm, caused by a moved file and since fixed |
 | Build and start the demo shop on Spring Boot 3.5.7 in 15 combinations (`./verify-boot.sh`) | all 15 behaved as predicted: 4 broken pairs failed, 9 single branches, the base and the safe set started |
-| Unit cases (`./test.sh`) | 61 of 61, and 21 of 21 for the action |
+| Unit cases (`./test.sh`) | 61 of 61, and 30 of 30 for the action |
 
 The 80 cases use one kind of change. They are not a detection rate for all real-world conflicts. Reproduce with `test/branchproof/Bench.java`.
 

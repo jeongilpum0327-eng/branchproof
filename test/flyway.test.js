@@ -11,7 +11,7 @@ const path = require('node:path');
 const D = 'src/main/resources/db/migration/';
 
 /** pulls: {number, title?, draft?, add?: [paths], rename?: {old: new}, remove?: [paths]} */
-async function run({ base = [], pulls = [], pr, mode = 'fail', texts = {}, truncated = false, status, flaky = 0 }) {
+async function run({ base = [], pulls = [], pr, mode = 'fail', order = '', texts = {}, truncated = false, status, flaky = 0 }) {
   const calls = [];
   const server = http.createServer((q, s) => {
     let body = '';
@@ -50,7 +50,7 @@ async function run({ base = [], pulls = [], pr, mode = 'fail', texts = {}, trunc
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'flyway-'));
   fs.writeFileSync(`${dir}/event`, JSON.stringify(pr ? { pull_request: { number: pr, base: { ref: 'main' } } } : { repository: { default_branch: 'main' } }));
   const env = { PATH: process.env.PATH, GITHUB_API_URL: url, GITHUB_GRAPHQL_URL: `${url}/graphql`, GITHUB_REPOSITORY: 'o/r', GITHUB_EVENT_PATH: `${dir}/event`,
-    GITHUB_STEP_SUMMARY: `${dir}/summary`, INPUT_MODE: mode, 'INPUT_GITHUB-TOKEN': 't' };
+    GITHUB_STEP_SUMMARY: `${dir}/summary`, INPUT_MODE: mode, INPUT_ORDER: order, 'INPUT_GITHUB-TOKEN': 't' };
   const child = spawn(process.execPath, [path.join(__dirname, '../action/flyway.js')], { env });
   let out = '';
   child.stdout.on('data', (c) => { out += c; });
@@ -152,4 +152,56 @@ test('versions with dots get a next free number too', async () => {
   // Something higher than the clash is already there.
   assert.equal(await next(['1.145.0', '1.146.0', '1.147.0', '1.150.0'], '1.147.0'), '1.151.0');
   assert.equal(await next(['8'], '9'), '10');
+});
+
+const late = { base: [`${D}V8__x.sql`, `${D}V10__y.sql`], pulls: [{ number: 5, add: [`${D}V9__a.sql`] }], pr: 5 };
+const waiting = { base: [`${D}V8__x.sql`], pulls: [{ number: 1548, add: [`${D}V9__a.sql`] }, { number: 1569, add: [`${D}V10__b.sql`] }], pr: 1569 };
+test('a lower version after a higher one is a warning', async () => {
+  const r = await run(late);
+  assert.equal(r.code, 0);
+  assert.match(r.out, /::warning file=.*V9__a\.sql,title=Flyway version out of order::main already has V10 .*Renumber to V11/);
+  assert.match(r.summary, /too late[\s\S]*Renumber to V11/);
+});
+test('order: fail stops it, mode: warn and order: off do not', async () => {
+  assert.equal((await run({ ...late, order: 'fail' })).code, 1);
+  assert.equal((await run({ ...late, order: 'fail', mode: 'warn' })).code, 0);
+  assert.doesNotMatch((await run({ ...late, order: 'off' })).out, /::warning/);
+});
+test('waiting for another pull request is only a remark', async () => {
+  const r = await run({ ...waiting, order: 'fail' });
+  assert.equal(r.code, 0);
+  assert.doesNotMatch(r.out, /::(warning|error)/);
+  assert.match(r.summary, /V9 in #1548 has to be released before or together with V10/);
+  assert.doesNotMatch((await run({ ...waiting, pr: 1548 })).summary, /has to be released/);
+});
+test('outOfOrder silences the order, wherever it is set', async () => {
+  for (const [f, text] of [['app/src/main/resources/application.yml', 'spring:\n  flyway:\n    out-of-order: true'], ['src/main/resources/application.properties', 'spring.flyway.out-of-order=${OOO:true}'],
+    ['src/main/java/a/FlywayConfig.java', 'Flyway.configure().outOfOrder(true)']])
+    assert.doesNotMatch((await run({ ...late, base: [...late.base, f], texts: { [f]: text } })).out, /::warning/, f);
+  for (const text of ['spring.flyway.out-of-order=false', 'spring.flyway.out-of-order=${OOO:false}', 'x=y']) {
+    const f = 'src/main/resources/application.properties';
+    assert.match((await run({ ...late, base: [...late.base, f], texts: { [f]: text } })).out, /::warning/, text);
+  }
+});
+test('dates as versions have no order', async () => {
+  for (const [a, b] of [['20261201120000', '20261102120000'], ['2026.12.01', '2026.11.02'], ['10.0.2026.2.18', '7.6.2026.4.22']])
+    assert.doesNotMatch((await run({ base: [`${D}V${a}__x.sql`], pulls: [{ number: 5, add: [`${D}V${b}__a.sql`] }], pr: 5 })).out, /::warning/, a);
+});
+test('a clash is not reported a second time as an order problem', async () => {
+  const r = await run({ base: [`${D}V7__a.sql`, `${D}V9__z.sql`], pulls: [{ number: 5, add: [`${D}V7__b.sql`] }], pr: 5 });
+  assert.equal(r.out.match(/::(warning|error)/g).length, 1);
+});
+test('moving the higher version away solves it', async () =>
+  assert.doesNotMatch((await run({ ...late, pulls: [{ number: 5, add: [`${D}V9__a.sql`], rename: { [`${D}V10__y.sql`]: `${D}V8.5__y.sql` } }] })).out, /V9 afterwards/));
+test('other folders do not count, the same warning for three databases is one row', async () => {
+  assert.doesNotMatch((await run({ base: ['a/mysql/V10__y.sql'], pulls: [{ number: 5, add: ['a/oracle/V9__a.sql'] }], pr: 5 })).out, /::warning/);
+  const dbs = ['mysql', 'oracle', 'postgresql'];
+  const r = await run({ base: dbs.map((d) => `a/${d}/V10__y.sql`), pulls: [{ number: 5, add: dbs.map((d) => `a/${d}/V9__a.sql`) }], pr: 5 });
+  assert.equal(r.summary.match(/Renumber/g).length, 1);
+});
+test('manual run lists order problems of every pull request', async () => {
+  const r = await run({ base: late.base, pulls: [...late.pulls, { number: 6, add: [`${D}V11__b.sql`] }, { number: 7, add: [`${D}V12__c.sql`] }] });
+  assert.equal(r.code, 0);
+  assert.match(r.summary, /#5 V9/);
+  assert.match(r.summary, /V11 in #6 has to be released before or together with V12 in #7/);
 });

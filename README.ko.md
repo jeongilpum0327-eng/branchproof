@@ -58,12 +58,19 @@ jobs:
   flyway:
     runs-on: ubuntu-latest
     steps:
-      - uses: jeongilpum0327-eng/branchproof@v0.2.4
+      - uses: jeongilpum0327-eng/branchproof@v0.3.0
 ```
 
-Actions 탭에서 직접 실행하면 지금 겹치는 것을 전부 보여준다. GitHub API로 파일 이름만 읽는다. 체크아웃, 빌드, 댓글, 쓰기 권한이 없다. 실패시키지 않고 알려주기만 하려면 `with:` 아래에 `mode: warn`을 넣는다.
+Actions 탭에서 직접 실행하면 지금 겹치는 것을 전부 보여준다. GitHub API로 파일 이름만 읽고, 필요할 때만 Flyway 설정을 읽는다. 체크아웃, 빌드, 댓글, 쓰기 권한이 없다. 실패시키지 않고 알려주기만 하려면 `with:` 아래에 `mode: warn`을 넣는다.
 
-먼저 올라온 PR은 번호를 그대로 쓰고 경고만 받는다. 둘 다 바꾸는 일을 막기 위해서다. 다른 PR이 바뀌었다고 검사가 저절로 다시 돌지는 않으니 새로 push하거나 다시 실행해야 한다. 번호 중복만 보고, 순서가 뒤바뀐 마이그레이션은 보지 않는다.
+먼저 올라온 PR은 번호를 그대로 쓰고 경고만 받는다. 둘 다 바꾸는 일을 막기 위해서다. 다른 PR이 바뀌었다고 검사가 저절로 다시 돌지는 않으니 새로 push하거나 다시 실행해야 한다.
+
+순서도 본다. V10을 이미 실행한 DB는 나중에 온 V9를 거부하기 때문이다.
+
+- base에 이미 V10이 있는데 이 PR이 V9를 추가함: 경고. 둘이 같은 릴리스로 나갈 수도 있어서 기본으로는 실패시키지 않는다. 막으려면 `order: fail`, 끄려면 `order: off`.
+- 다른 열린 PR에 V9가 있는데 이 PR이 V10을 추가함: 어느 쪽이 먼저 나가야 하는지 결과 요약에 적어준다.
+
+application 설정, Flyway 설정, `*Flyway*.java` 파일에서 `outOfOrder`를 켰거나 버전이 날짜면 순서는 말하지 않는다. 다른 곳에서 켰으면 `order: off`를 쓴다.
 
 ## 잡는 것
 
@@ -89,7 +96,7 @@ Actions 탭에서 직접 실행하면 지금 겹치는 것을 전부 보여준�
 | Conductor의 PR [#2094](https://github.com/conductor-oss/conductor/pull/2094)와 [#2046](https://github.com/conductor-oss/conductor/pull/2046), 2026년 12월 | 발견. 둘 다 Flyway V23을 추가하는데 git은 문제없이 머지함 |
 | Spring AI와 Apache Fineract의 최근 열린 PR 60개씩, 2026년 12월 (3,201쌍, classpath 없음) | 숨은 충돌 0건, 일반 git 충돌 27건, 오탐 1건. 옮겨진 파일 때문이었고 이후 고침 |
 | 데모 앱을 Spring Boot 3.5.7로 15가지 조합에서 빌드하고 실행 (`./verify-boot.sh`) | 15개 모두 예측대로. 충돌 4쌍은 깨졌고, base와 브랜치 9개와 안전 묶음은 정상 |
-| 단위 케이스 (`./test.sh`) | 61/61, Action은 21/21 |
+| 단위 케이스 (`./test.sh`) | 61/61, Action은 30/30 |
 
 80건은 한 종류의 변경만 쓴 것이라 현실의 모든 충돌에 대한 검출률은 아니다.
 

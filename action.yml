@@ -1,5 +1,5 @@
 name: Branchproof Flyway check
-description: Fails a pull request whose Flyway version is already used by the base branch or another open pull request.
+description: Fails a pull request whose Flyway version is already used elsewhere, and warns when it comes too late.
 author: branchproof
 branding:
   icon: git-merge
@@ -8,6 +8,9 @@ inputs:
   mode:
     description: "fail: fail the check on a clash that this pull request has to fix. warn: only report."
     default: fail
+  order:
+    description: "What to do when the base branch already has a higher version. warn, fail or off. Silent anyway when outOfOrder is on or versions are dates."
+    default: warn
   github-token:
     description: Token used to read pull requests. The default needs contents and pull-requests read access.
     default: ${{ github.token }}
