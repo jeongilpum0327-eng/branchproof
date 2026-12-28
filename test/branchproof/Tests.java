@@ -11,6 +11,16 @@ public final class Tests {
 
     private static String cls(String imports, String body) { return "package a;\n" + imports + "\n" + body + "\n"; }
 
+    private static Map<String, String> with(Map<String, String> a, Map<String, String> b) {
+        Map<String, String> r = new HashMap<>(a);
+        r.putAll(b);
+        return r;
+    }
+
+    private static Map<String, String> conf(String bean) {
+        return files(C + "Conf.java", cls("import org.springframework.context.annotation.*;", "@Configuration class Conf { " + bean + " }"));
+    }
+
     private static Map<String, String> files(String... kv) {
         Map<String, String> m = new LinkedHashMap<>();
         for (int i = 0; i < kv.length; i += 2) m.put(kv[i], kv[i + 1]);
@@ -152,9 +162,18 @@ public final class Tests {
         expect("text that looks like comments", "", files(C + "S.java", cls("", "class S { String u = \"http://x/*\"; }")),
                 files(C + "S.java", cls("", "class S { String u = \"http://y/*\"; }")), files(C + "Use.java", cls("", "class Use { String s = new S().u; }")));
 
+        String big = "class Big { static final String B = \"" + "x\\\\n".repeat(60_000) + "\"; }";
+        expect("a very long string", "COMPILE", files(C + "Svc.java", svc, C + "Big.java", cls("", big)),
+                files(C + "Svc.java", svc.replace("get(", "fetch(")), files(C + "Use.java", cls("", "class Use { int x = new Svc().get(1); }"), C + "Big.java", cls("", big + " // new")));
+        check("comments", () -> {
+            String in = "a/*x*/b \"//\" '\"' // y\n\"\"\"\n/* \\\"\"\" z */ \"\"\"c '\\'' /**/d";
+            String out = Facts.stripComments(in), want = "a b \"//\" '\"'  \n\"\"\"\n/* \\\"\"\" z */ \"\"\"c '\\''  d";
+            return out.equals(want) ? null : out;
+        });
+
         expect("same route", "ENDPOINT", files(C + "Svc.java", svc),
                 files(C + "R1.java", cls(st, "@RestController class R1 { @GetMapping(\"/x\") String a() { return \"\"; } }")),
-                files(C + "R2.java", cls(st, "@RestController @RequestMapping(\"x/\") class R2 { @GetMapping String a() { return \"\"; } }")));
+                files(C + "R2.java", cls(st, "@RestController @RequestMapping(\"x\") class R2 { @GetMapping String a() { return \"\"; } }")));
         expect("same route, other variable name", "ENDPOINT_AMBIGUOUS", files(C + "Svc.java", svc),
                 files(C + "R1.java", cls(st, "@RestController class R1 { @GetMapping(\"/x/{id}\") String a() { return \"\"; } }")),
                 files(C + "R2.java", cls(st, "@RestController @RequestMapping(\"/x\") class R2 { @GetMapping(\"/{key}\") String a() { return \"\"; } }")));
@@ -197,6 +216,51 @@ public final class Tests {
                 files(m + "order/V2__a.sql", "a"), files(m + "pay/V2__b.sql", "b"));
 
         String lom = "src/main/java/lombok/Getter.java", ann = "package lombok; public @interface Getter { }";
+        // Spring can still choose here, so staying quiet is right. Each group ends with a twin that really breaks.
+        Map<String, String> injects = files(C + "U.java", cls(st, user.formatted("pay")));
+        String q = "import org.springframework.beans.factory.annotation.*; import java.lang.annotation.*;";
+        for (String mark : List.of("@Main", "@Lib"))
+            expect("custom qualifier " + mark + " on the parameter", "", with(pay, files(C + "Main.java", cls(q, "@Qualifier @Retention(RetentionPolicy.RUNTIME) @interface Main { }"))),
+                    toss, files(C + "U.java", cls(st, "@Service class U { U(" + mark + " Pay pay) { } }")));
+        expect("custom qualifier on the constructor", "", with(pay, files(C + "Main.java", cls(q, "@Qualifier @interface Main { }"))),
+                toss, files(C + "U.java", cls(st, "@Service class U { @Main U(Pay pay) { } }")));
+        expect("harmless annotation on the parameter", "INJECTION", pay, toss, files(C + "U.java", cls(st, "@Service class U { U(@Lazy Pay pay) { } }")));
+
+        expect("second bean is a fallback", "", pay, files(C + "Toss.java", cls(st, "@Component @Fallback class Toss implements Pay { }")), injects);
+        expect("second bean is a fallback @Bean", "", pay, conf("@Bean @Fallback Pay toss() { return null; }"), injects);
+        expect("one fallback, two regular beans", "INJECTION", with(pay, files(C + "Old.java", cls(st, "@Component @Fallback class Old implements Pay { }"))), toss, injects);
+        expect("fallbacks only", "INJECTION", files(C + "Pay.java", cls("", "interface Pay { }"), C + "Old.java", cls(st, "@Component @Fallback class Old implements Pay { }")),
+                files(C + "Older.java", cls(st, "@Component @Fallback class Older implements Pay { }")), injects);
+
+        expect("bean that is no default candidate", "", pay, conf("@Bean(defaultCandidate = false) Pay toss() { return null; }"), injects);
+        expect("bean that is no autowire candidate", "", pay, conf("@Bean(autowireCandidate = false) Pay toss() { return null; }"), injects);
+        expect("bean that is a default candidate", "INJECTION", pay, conf("@Bean(defaultCandidate = true) Pay toss() { return null; }"), injects);
+        expect("plain @Bean as second candidate", "INJECTION", pay, conf("@Bean Pay toss() { return null; }"), injects);
+        expect("bean with a matching alias", "", pay, conf("@Bean({\"toss\", \"pay\"}) Pay toss() { return null; }"), injects);
+        expect("bean chosen by @Priority", "", pay, files(C + "Toss.java", cls(st, "@Component @jakarta.annotation.Priority(1) class Toss implements Pay { }")), injects);
+        expect("profile behind a custom annotation", "", with(pay, files(C + "Dev.java", cls(st, "@Profile(\"dev\") @interface Dev { }"))),
+                files(C + "Toss.java", cls(st, "@Component @Dev class Toss implements Pay { }")), injects);
+        expect("primary behind a custom annotation", "", with(pay, files(C + "Best.java", cls(st, "@Primary @interface Best { }"))),
+                files(C + "Toss.java", cls(st, "@Component @Best class Toss implements Pay { }")), injects);
+
+        String route = "@RestController class %s { @GetMapping(%s) int m() { return 1; } }";
+        Map<String, String> none = files(C + "Svc.java", svc);
+        String v1 = "path = \"/a\", version = \"1\"", v2 = "path = \"/a\", version = \"2\"";
+        expect("same route, other version", "", none, files(C + "R1.java", cls(st, route.formatted("R1", v1))), files(C + "R2.java", cls(st, route.formatted("R2", v2))));
+        expect("same route, version of the class", "", none, files(C + "R1.java", cls(st, "@RequestMapping(version = \"1\") " + route.formatted("R1", "\"/a\""))),
+                files(C + "R2.java", cls(st, "@RequestMapping(version = \"2\") " + route.formatted("R2", "\"/a\""))));
+        expect("same route, version in a constant", "", none, files(C + "R1.java", cls(st, route.formatted("R1", "path = \"/a\", version = A.V"))),
+                files(C + "R2.java", cls(st, route.formatted("R2", "path = \"/a\", version = B.V"))));
+        expect("same route except for the last slash", "", none, files(C + "R1.java", cls(st, route.formatted("R1", "\"/a\""))), files(C + "R2.java", cls(st, route.formatted("R2", "\"/a/\""))));
+        expect("one method, two spellings of a route", "", none, files(C + "R1.java", cls(st, route.formatted("R1", "{\"\", \"/\"}"))), files(C + "Other.java", cls("", "class Other { }")));
+        expect("same route, joined with a slash", "ENDPOINT", none, files(C + "R1.java", cls(st, "@RequestMapping(\"/a/\") " + route.formatted("R1", "\"/b\""))),
+                files(C + "R2.java", cls(st, "@RequestMapping(\"a\") " + route.formatted("R2", "\"b\""))));
+        expect("same route, same version", "ENDPOINT", none, files(C + "R1.java", cls(st, route.formatted("R1", v1))), files(C + "R2.java", cls(st, route.formatted("R2", v1))));
+
+        expect("component names in constants", "", none, files(C + "N1.java", cls(st, "@Component(N1.NAME) class N1 { static final String NAME = \"x\"; }")),
+                files(C + "N2.java", cls(st, "@Component(N2.NAME) class N2 { static final String NAME = \"y\"; }")));
+        expect("same component name", "BEAN_NAME", none, files(C + "N1.java", cls(st, "@Component(\"x\") class N1 { }")), files(C + "N2.java", cls(st, "@Component(\"x\") class N2 { }")));
+
         String user2 = cls("import lombok.Getter;", "@Getter public class User { private String name; }");
         check("Lombok getter does not make a branch look broken", () -> {
             Engine.Outcome o = outcome(files(C + "Svc.java", svc, lom, ann), files(C + "User.java", user2, C + "V.java", cls("", "class V { String m(User u) { return u.getName(); } }")), files("x.txt", "x"));

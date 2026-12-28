@@ -52,9 +52,9 @@ final class Report {
                 .append(undecided()).append(". Build these branches on their own\n");
         if (!engine.crashed().isEmpty()) s.append("note: this JDK's compiler crashed on ").append(String.join(", ", engine.crashed())).append("; code inside those methods was not checked\n");
         if (!o.train().isEmpty()) {
-            s.append("\nSAFE TOGETHER, merge in this order\n");
+            s.append("\nNO CONFLICT FOUND, merge in this order\n");
             int n = 1;
-            for (int i : o.train()) s.append(String.format("  %d. %s%n", n++, name(i)));
+            for (int i : o.train()) s.append(String.format("  %d. %s%s%n", n++, name(i), o.branches().get(i).undecided > 0 ? "  (UNDECIDED, only partly checked)" : ""));
         }
         for (Engine.Branch b : o.branches()) if (!b.alone.isEmpty()) {
             s.append("\nBROKEN ALONE ").append(b.name).append("\n");
@@ -64,7 +64,7 @@ final class Report {
             s.append("\nHELD ").append(name(h.branch())).append("  (with ").append(names(h.against())).append(")\n");
             for (Issue i : h.issues()) issue(s, i, parties(h));
         }
-        if (o.clean()) s.append(undecided().isEmpty() ? "\nEverything works together.\n" : "\nNo conflict found, but see UNDECIDED above.\n");
+        if (o.clean()) s.append(undecided().isEmpty() ? "\nNo conflict found. Keep your tests: changed behaviour is not checked.\n" : "\nNo conflict found, but see UNDECIDED above.\n");
         return s.toString();
     }
 
@@ -176,14 +176,14 @@ final class Report {
         long hidden = o.pairs().stream().filter(p -> !p.issues().isEmpty() && p.issues().stream().noneMatch(i -> i.kind() == Issue.Kind.TEXT)).count();
         long text = o.pairs().stream().filter(p -> p.issues().stream().anyMatch(i -> i.kind() == Issue.Kind.TEXT)).count();
         StringBuilder s = new StringBuilder();
-        s.append("<header><p class=brand>branchproof</p><h1>").append(o.clean() ? undecided().isEmpty() ? "All " + n + " branches work together." : "No conflict found, with some errors undecided."
+        s.append("<header><p class=brand>branchproof</p><h1>").append(o.clean() ? undecided().isEmpty() ? "No conflict found in " + plural(n, "branch").replace("branchs", "branches") + "." : "No conflict found, with some errors undecided."
                 : o.train().size() + " of " + n + " branches can land on " + h(o.base()) + " now.").append("</h1><p class=lede>")
                 .append(plural((int) hidden, "conflict").replace("conflict", "hidden conflict")).append(" that git merges without warning, ")
                 .append(plural((int) text, "ordinary text conflict")).append(". Checked ").append(plural(o.pairs().size(), "pair")).append(" across ")
                 .append(plural(o.javaFiles(), "Java file")).append(" in ").append(String.format(Locale.ROOT, "%.1f", o.millis() / 1000.0)).append(" s.</p></header>");
         if (!o.train().isEmpty()) {
             s.append("<section><h2>Merge in this order</h2><ol class=train>");
-            for (int i : o.train()) s.append("<li>").append(h(name(i))).append("</li>");
+            for (int i : o.train()) s.append("<li>").append(h(name(i))).append(o.branches().get(i).undecided > 0 ? " (undecided, only partly checked)" : "").append("</li>");
             s.append("</ol></section>");
         }
         s.append("<section><h2>Every pair</h2><div class=scroll><table><thead><tr><th></th>");
@@ -196,14 +196,14 @@ final class Report {
                 String c, tip;
                 if (i == j) { c = "self"; tip = ""; }
                 else if (p == null) { c = "none"; tip = "not checked: one side is broken alone"; }
-                else if (p.issues().isEmpty()) { c = "ok"; tip = "works together"; }
+                else if (p.issues().isEmpty()) { c = "ok"; tip = "no conflict found"; }
                 else { c = p.issues().get(0).kind().phase; tip = p.issues().stream().map(Issue::title).collect(Collectors.joining("; ")); }
                 s.append("<td class='").append(c).append("' title=\"").append(h(i == j ? "" : name(i) + " + " + name(j) + ": " + tip)).append("\"><span>")
                         .append(switch (c) { case "ok" -> "·"; case "self" -> ""; case "none" -> "–"; default -> c.substring(0, 1).toUpperCase(Locale.ROOT); }).append("</span></td>");
             }
             s.append("</tr>");
         }
-        s.append("</tbody></table></div><p class=key><span class='tag compile'>C compile</span><span class='tag boot'>B boot</span><span class='tag request'>R request</span><span class='tag merge'>M merge</span> · works together</p></section>");
+        s.append("</tbody></table></div><p class=key><span class='tag compile'>C compile</span><span class='tag boot'>B boot</span><span class='tag request'>R request</span><span class='tag merge'>M merge</span> · no conflict found</p></section>");
         if (!o.clean()) {
             s.append("<section><h2>Held back</h2>");
             for (Engine.Branch b : o.branches()) if (!b.alone.isEmpty()) card(s, b.name, "Broken on its own", b.alone, List.of());

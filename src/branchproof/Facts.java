@@ -43,7 +43,6 @@ final class Facts {
 
     private static final Pattern PLATFORM = Pattern.compile("\\b(?:java|javax|jdk|sun|com\\.sun|org\\.w3c|org\\.xml|org\\.ietf|netscape)(?:\\.\\w+)+");
     private static final Pattern IDENT = Pattern.compile("[\\p{L}_$][\\p{L}\\p{N}_$]*");
-    private static final Pattern NOISE = Pattern.compile("\"\"\"[\\s\\S]*?\"\"\"|\"(?:\\\\.|[^\"\\\\\\n])*\"|'(?:\\\\.|[^'\\\\\\n])*'|//[^\\n]*|/\\*[\\s\\S]*?\\*/");
 
     private static Set<String> idents(String s) {
         Set<String> r = new HashSet<>();
@@ -51,8 +50,38 @@ final class Facts {
         return r;
     }
 
+    /** Written by hand, because a regular expression runs out of stack on very long string literals. */
     static String stripComments(String s) {
-        return NOISE.matcher(s).replaceAll(m -> m.group().startsWith("/") ? " " : Matcher.quoteReplacement(m.group()));
+        StringBuilder r = new StringBuilder(s.length());
+        int n = s.length(), i = 0;
+        while (i < n) {
+            char c = s.charAt(i);
+            int end = -1;
+            if (s.startsWith("//", i) || s.startsWith("/*", i)) {
+                boolean line = s.charAt(i + 1) == '/';
+                end = s.indexOf(line ? "\n" : "*/", i + 2);
+                i = end < 0 ? n : line ? end : end + 2;
+                r.append(' ');
+                continue;
+            }
+            if (s.startsWith("\"\"\"", i)) end = close(s, i + 3, "\"\"\"");
+            else if (c == '"' || c == '\'') end = close(s, i + 1, String.valueOf(c));
+            if (end < 0) end = i + 1;
+            r.append(s, i, end);
+            i = end;
+        }
+        return r.toString();
+    }
+
+    /** The position after the closing quote, or -1. A backslash hides the next character; only text blocks span lines. */
+    private static int close(String s, int from, String quote) {
+        for (int i = from; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '\\') i++;
+            else if (c == '\n' && quote.length() == 1) return -1;
+            else if (s.startsWith(quote, i)) return i + quote.length();
+        }
+        return -1;
     }
 
     static Facts of(CompilationUnitTree cu, String src, Trees trees) {
@@ -197,8 +226,9 @@ final class Facts {
                     if (x instanceof LiteralTree l) out.add(String.valueOf(l.getValue()));
                     else {
                         String s = x.toString();
-                        out.add(s.substring(s.lastIndexOf('.') + 1));
-                        if (k.equals("value") || k.equals("path") || k.equals("name")) lit = false;
+                        // RequestMethod.GET is GET, but A.NAME and B.NAME are two names.
+                        out.add(k.equals("method") ? s.substring(s.lastIndexOf('.') + 1) : s);
+                        if (k.equals("value") || k.equals("path") || k.equals("name") || k.equals("version")) lit = false;
                     }
                 }
                 vals.put(k, out);

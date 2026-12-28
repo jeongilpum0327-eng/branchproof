@@ -2,7 +2,13 @@
 
 **git은 문제없이 머지하는데 합치면 깨지는 브랜치를 찾아준다.** Java/Spring용.
 
-AI 에이전트 10개가 브랜치 10개를 만들었고 전부 초록불이다. git도 다 머지해준다. 그런데 `main`이 컴파일이 안 되거나, 컴파일은 되는데 Spring이 부팅하다 죽는다. branchproof은 머지하기 전에 어떤 브랜치끼리 같이 돌아가는지, 어떤 순서로 머지할지, 나머지는 뭘 고쳐야 하는지 알려준다.
+AI 에이전트 10개가 브랜치 10개를 만들었고 전부 초록불이다. git도 다 머지해준다. 그런데 `main`이 컴파일이 안 되거나, 컴파일은 되는데 Spring이 부팅하다 죽는다. branchproof은 머지하기 전에 어떤 브랜치끼리 충돌하는지, 나머지는 어떤 순서로 머지할지, 뭘 고쳐야 하는지 알려준다.
+
+## 머지 큐를 쓰고 있다면
+
+- 머지 큐는 줄 선 순서대로 PR을 빌드하고 테스트한다. 계속 쓰면 된다. 테스트는 큐가 돌리고, branchproof은 돌리지 않는다.
+- branchproof은 그보다 먼저, 열린 브랜치 전부를 한꺼번에 보고 어느 둘이 어느 줄에서 왜 충돌하는지 알려준다.
+- 머지 큐가 없다면, PR 하나만 보는 CI로는 안 보이는 충돌을 찾아준다.
 
 ## 바로 해보기
 
@@ -58,7 +64,7 @@ jobs:
   flyway:
     runs-on: ubuntu-latest
     steps:
-      - uses: jeongilpum0327-eng/branchproof@v0.3.0
+      - uses: jeongilpum0327-eng/branchproof@v0.3.1
 ```
 
 Actions 탭에서 직접 실행하면 지금 겹치는 것을 전부 보여준다. GitHub API로 파일 이름만 읽고, 필요할 때만 Flyway 설정을 읽는다. 체크아웃, 빌드, 댓글, 쓰기 권한이 없다. 실패시키지 않고 알려주기만 하려면 `with:` 아래에 `mode: warn`을 넣는다.
@@ -93,20 +99,23 @@ application 설정, Flyway 설정, `*Flyway*.java` 파일에서 `outOfOrder`를 
 |---|---|
 | 한쪽은 메서드 이름 변경, 한쪽은 클래스 복사 (commons-lang, 80건). 정답은 따로 돌린 `javac` | 깨지는 32건 전부 발견, 오탐 0 |
 | gson, commons-lang, spring-petclinic-rest의 실제 머지 커밋 62개 | 오탐 0, 컴파일 판정이 전체 재빌드와 모두 일치 |
-| Conductor의 PR [#2094](https://github.com/conductor-oss/conductor/pull/2094)와 [#2046](https://github.com/conductor-oss/conductor/pull/2046), 2026년 12월 | 발견. 둘 다 Flyway V23을 추가하는데 git은 문제없이 머지함 |
+| Conductor의 PR [#2094](https://github.com/conductor-oss/conductor/pull/2094)와 [#2046](https://github.com/conductor-oss/conductor/pull/2046), 2026년 12월 | 발견. 둘 다 Flyway V23을 추가하는데 git은 문제없이 머지함. 이후 #2094 작성자가 V24로 바꿨고, 충돌은 커밋 `1e85a84f2`에 남아 있음 |
 | Spring AI와 Apache Fineract의 최근 열린 PR 60개씩, 2026년 12월 (3,201쌍, classpath 없음) | 숨은 충돌 0건, 일반 git 충돌 27건, 오탐 1건. 옮겨진 파일 때문이었고 이후 고침 |
 | 데모 앱을 Spring Boot 3.5.7로 15가지 조합에서 빌드하고 실행 (`./verify-boot.sh`) | 15개 모두 예측대로. 충돌 4쌍은 깨졌고, base와 브랜치 9개와 안전 묶음은 정상 |
-| 단위 케이스 (`./test.sh`) | 61/61, Action은 30/30 |
+| 실제 프로젝트 9개의 main에 Spring 규칙 실행 (Conductor, DataHub, DolphinScheduler, Fineract, Halo, OpenMRS, ShenYu, Spring AI, ThingsBoard. Spring 클래스 5,131개), 2026년 12월 | v0.3.1은 오탐 0. v0.3.0은 오탐 3건, ThingsBoard에서는 멈춤 |
+| 단위 케이스 (`./test.sh`) | 88/88, Action은 30/30 |
 
-80건은 한 종류의 변경만 쓴 것이라 현실의 모든 충돌에 대한 검출률은 아니다.
+80건은 한 종류의 변경만 쓴 것이라 현실의 모든 충돌에 대한 검출률은 아니다. "오탐 0"도 위에 적은 테스트에서만 그렇다. v0.3.0까지는 커스텀 Qualifier 애노테이션, `@Fallback`, `@Bean(defaultCandidate = false)`, 라우트의 `version`, 상수로 쓴 이름, 끝의 `/`만 다른 라우트에서 오탐이 났다. 전부 고쳤고 테스트를 넣었다.
 
 ## 한계
 
-- boot, request 규칙은 소스를 읽고 판단한다. Flyway 버전 중복, 모호한 주입, 변수 이름만 다른 라우트는 실제로 띄운 Spring Boot 3.5.7 앱에서 한 건씩 확인했다. 완전히 같은 라우트와 컴포넌트, `@Bean`, 엔티티 이름 중복은 아직 확인하지 않았다.
+- `NO CONFLICT FOUND`는 충돌을 못 찾았다는 뜻이지 안전하다는 증명이 아니다. UNDECIDED가 붙은 브랜치는 일부만 검사된 것이다.
+- boot, request 규칙은 소스를 읽고 판단한다. 주입받는 파라미터에 모르는 애노테이션이 붙은 경우처럼 소스만으로 확실하지 않으면 넘어간다. Flyway 버전 중복, 모호한 주입, 변수 이름만 다른 라우트는 실제로 띄운 Spring Boot 3.5.7 앱에서 한 건씩 확인했다. 완전히 같은 라우트와 컴포넌트, `@Bean`, 엔티티 이름 중복은 아직 확인하지 않았다.
 - 컴파일도 되고 부팅도 되는데 동작만 바뀐 경우는 못 잡는다. 테스트는 계속 필요하다.
 - 어노테이션 프로세서를 돌리지 않아서 Lombok, MapStruct가 만든 코드가 얽힌 충돌은 놓칠 수 있다. 예를 들어 필드 이름을 바꿨는데 다른 브랜치가 옛 getter를 부르는 경우. 브랜치 하나에서 난 에러가 라이브러리나 생성 코드가 안 보여서 난 것일 수 있으면, 깨졌다고 하지도 숨기지도 않고 판단 보류(UNDECIDED)로 표시한다.
 - `db/migration` 아래 폴더들은 한 Flyway 이력으로 본다. 폴더 이름이 DB 종류거나, base에서 이미 같은 버전을 같이 쓰거나, 앱에서 `flyway.locations`를 설정했으면 따로 본다.
-- 상수로 만든 라우트, 모듈끼리 공유하는 빈은 검사하지 않는다.
+- 못 잡는 것: 한쪽이 지운 빈을 다른 쪽이 주입받는 경우, 합쳐서 생기는 빈 순환 참조, `name` 필드 이름을 바꿨는데 다른 쪽이 `findByName` 같은 Spring Data 메서드를 쓰는 경우, `application.yml`에 같은 최상위 키를 각자 추가한 경우, 한쪽이 지운 설정값을 다른 쪽이 `@Value`로 읽는 경우.
+- 상수로 만든 라우트와 이름, 모듈끼리 공유하는 빈은 검사하지 않는다.
 - 라이브러리가 없으면 `javac` 자체가 특정 파일에서 죽을 때가 있다. 주로 JDK 17과 21에서 그렇다. 그 파일의 메서드 내용만 빼고 계속 검사하고, 어떤 파일인지 결과에 표시한다.
 - Kotlin은 지원하지 않는다.
 - `gh-pages`처럼 base와 공통 이력이 없는 브랜치는 건너뛰고 이름을 출력한다. 얕은 클론(shallow clone)은 먼저 `git fetch --unshallow`가 필요하다.

@@ -4,6 +4,7 @@ import java.beans.Introspector;
 import java.util.*;
 import java.util.function.Function;
 import java.util.regex.*;
+import java.util.stream.Stream;
 
 /** Finds problems the compiler cannot see: the application compiles, then dies on startup. */
 final class Spring {
@@ -19,7 +20,13 @@ final class Spring {
     private static final Pattern OVERRIDE = Pattern.compile("allow-bean-definition-overriding\\s*[:=]\\s*true");
 
     private record Item(String path, Facts file, Facts.Type type) {}
-    private record Bean(String name, String fqn, boolean primary, Issue.Loc at) {}
+    /** Annotations that surely do not influence which bean gets injected. Any other one may be a custom qualifier. */
+    private static final Set<String> HARMLESS = Set.of("Autowired", "Inject", "Lazy", "Nullable", "NonNull", "Nonnull", "NotNull", "Valid", "Validated",
+            "Deprecated", "SuppressWarnings", "Override", "Getter", "Setter", "VisibleForTesting", "ConstructorProperties", "Builder");
+    /** No names means that the name is not known, for example because it is a constant. */
+    private record Bean(List<String> names, String fqn, boolean primary, boolean fallback, Issue.Loc at) {
+        String label() { return names.isEmpty() ? fqn.substring(fqn.lastIndexOf('.') + 1) : names.get(0); }
+    }
 
     static List<Issue> check(Snap base, Snap s, Function<String, Facts> facts, Function<String, String> blob) {
         List<Issue> out = new ArrayList<>();
@@ -31,10 +38,13 @@ final class Spring {
             Facts f = facts.apply(oid);
             for (Facts.Type t : f.types) modules.computeIfAbsent(p.substring(0, src), k -> new ArrayList<>()).add(new Item(p, f, t));
         });
+        // Annotations of the project can carry others: @Dev may stand for @Profile("dev").
+        Map<String, Item> notes = new HashMap<>();
+        modules.values().forEach(l -> l.forEach(i -> { if (i.type.isInterface()) notes.putIfAbsent(i.type.fqn(), i); }));
         modules.forEach((m, items) -> {
             boolean override = s.files.entrySet().stream().anyMatch(e -> e.getKey().startsWith(m + "src/main/resources/application")
                     && OVERRIDE.matcher(blob.apply(e.getValue())).find());
-            module(m, items, override, out);
+            module(m, items, notes, override, out);
         });
         return out;
     }
@@ -101,11 +111,33 @@ final class Spring {
         return r;
     }
 
-    private static boolean conditional(List<Facts.Ann> anns) {
-        return anns.stream().anyMatch(a -> a.name().equals("Profile") || a.name().startsWith("Conditional"));
+    /** The names of these annotations and of all annotations behind them, as far as the project declares them. */
+    private static Set<String> marks(List<Facts.Ann> anns, Facts file, Map<String, Item> notes) {
+        Set<String> r = new HashSet<>();
+        marks(anns, file, notes, r);
+        return r;
     }
 
-    private static void module(String module, List<Item> all, boolean override, List<Issue> out) {
+    private static void marks(List<Facts.Ann> anns, Facts file, Map<String, Item> notes, Set<String> out) {
+        for (Facts.Ann a : anns) {
+            if (!out.add(a.name())) continue;
+            String fqn = resolve(a.name(), file, notes);
+            if (fqn != null) marks(notes.get(fqn).type.anns(), notes.get(fqn).file, notes, out);
+        }
+    }
+
+    private static boolean conditional(Set<String> marks) {
+        return marks.stream().anyMatch(a -> a.equals("Profile") || a.startsWith("Conditional"));
+    }
+
+    /** A condition on the class itself or on a class around it. */
+    private static boolean conditional(Item i, Map<String, Item> byFqn, Map<String, Item> notes) {
+        for (String n = i.type.fqn(); n != null && byFqn.containsKey(n); n = n.contains(".") ? n.substring(0, n.lastIndexOf('.')) : null)
+            if (conditional(marks(byFqn.get(n).type.anns(), byFqn.get(n).file, notes))) return true;
+        return conditional(marks(i.type.anns(), i.file, notes));
+    }
+
+    private static void module(String module, List<Item> all, Map<String, Item> notes, boolean override, List<Issue> out) {
         // Without a known scan root we assume the module is scanned as a whole.
         List<String> roots = all.stream().filter(i -> i.type.ann("SpringBootApplication") != null).map(i -> i.file.pkg).toList();
         List<Item> items = all.stream().filter(i -> roots.isEmpty()
@@ -119,27 +151,32 @@ final class Spring {
 
         for (Item i : items) {
             Facts.Type t = i.type;
-            if (conditional(t.anns())) continue;
+            if (conditional(i, byFqn, notes)) continue;
             Facts.Ann entity = t.ann("Entity");
-            if (entity != null) entities.computeIfAbsent(first(entity.get("name"), t.simple()), k -> new ArrayList<>()).add(new Issue.Loc(i.path, t.line()));
+            if (entity != null && entity.literal()) entities.computeIfAbsent(first(entity.get("name"), t.simple()), k -> new ArrayList<>()).add(new Issue.Loc(i.path, t.line()));
             Facts.Ann st = t.ann(STEREOTYPES);
             if (st == null || t.isAbstract()) continue;
             Issue.Loc at = new Issue.Loc(i.path, t.line());
             String name = st.name().equals("SpringBootApplication") ? "" : first(st.get("value"), "");
             if (name.isEmpty()) name = Introspector.decapitalize(t.nested());
-            components.computeIfAbsent(name, k -> new ArrayList<>()).add(at);
-            beans.add(new Bean(name, t.fqn(), t.ann("Primary") != null, at));
+            boolean known = st.literal() || st.name().equals("SpringBootApplication");
+            if (known) components.computeIfAbsent(name, k -> new ArrayList<>()).add(at);
+            Set<String> marks = marks(t.anns(), i.file, notes);
+            beans.add(new Bean(known ? List.of(name) : List.of(), t.fqn(), marks.contains("Primary"), marks.contains("Fallback"), at));
             for (Facts.Method m : t.methods()) {
-                if (conditional(m.anns())) continue;
+                Set<String> on = marks(m.anns(), i.file, notes);
+                if (conditional(on)) continue;
                 for (Facts.Ann a : m.anns()) {
                     if (a.name().equals("Bean")) {
-                        String bn = first(a.get("name", "value"), m.name());
+                        List<String> names = !a.literal() ? List.of() : a.get("name", "value").isEmpty() ? List.of(m.name()) : a.get("name", "value");
                         Issue.Loc bl = new Issue.Loc(i.path, m.line());
-                        factories.computeIfAbsent(bn, k -> new ArrayList<>());
-                        // Overloads inside one class are legal; only count the first.
-                        if (factories.get(bn).stream().noneMatch(l -> l.path().equals(i.path))) factories.get(bn).add(bl);
+                        if (!names.isEmpty()) {
+                            List<Issue.Loc> l = factories.computeIfAbsent(names.get(0), k -> new ArrayList<>());
+                            // Overloads inside one class are legal; only count the first.
+                            if (l.stream().noneMatch(x -> x.path().equals(i.path))) l.add(bl);
+                        }
                         String r = resolve(m.returns(), i.file, byFqn);
-                        if (r != null) beans.add(new Bean(bn, r, m.anns().stream().anyMatch(x -> x.name().equals("Primary")), bl));
+                        if (r != null && candidate(a)) beans.add(new Bean(names, r, on.contains("Primary"), on.contains("Fallback"), bl));
                     }
                     if (MAPPINGS.containsKey(a.name()) && t.ann("Controller", "RestController") != null) endpoint(i, t, m, a, endpoints, spelled);
                 }
@@ -168,7 +205,12 @@ final class Spring {
             if (at.size() > 1) out.add(new Issue(Issue.Kind.ENTITY, module + "e:" + n, "two JPA entities named '" + n + "'",
                     "Hibernate refuses to start with DuplicateMappingException. Set @Entity(name = ...) on one.", at));
         });
-        injections(module, items, byFqn, beans, out);
+        injections(module, items, byFqn, notes, beans, out);
+    }
+
+    /** @Bean(defaultCandidate = false) and @Bean(autowireCandidate = false) are never injected by type alone. */
+    private static boolean candidate(Facts.Ann bean) {
+        return Stream.of("defaultCandidate", "autowireCandidate").allMatch(k -> bean.get(k).isEmpty() || bean.get(k).equals(List.of("true")));
     }
 
     private static void endpoint(Item i, Facts.Type t, Facts.Method m, Facts.Ann a, Map<String, List<Issue.Loc>> endpoints, Map<String, Set<String>> spelled) {
@@ -183,39 +225,50 @@ final class Spring {
             if (prefix != null) both.addAll(prefix.get(c));
             cond.append(c).append(both);
         }
+        cond.append("version").append(a.get("version").isEmpty() && prefix != null ? prefix.get("version") : a.get("version"));
         for (String p : pre) for (String q : or(a.get("value", "path"))) for (String v : verbs) {
-            String path = ("/" + p + "/" + q).replaceAll("/+", "/").replaceAll("(?<=.)/$", "");
+            // /a and /a/ are two routes since Spring 6.
+            String path = ("/" + p + (p.isEmpty() || q.isEmpty() ? "" : "/") + q).replaceAll("/+", "/");
             String key = v + "\t" + path.replaceAll("\\{[^}:/]+}", "{}") + "\t" + cond;
-            endpoints.computeIfAbsent(key, k -> new ArrayList<>()).add(new Issue.Loc(i.path, m.line()));
+            Issue.Loc at = new Issue.Loc(i.path, m.line());
+            List<Issue.Loc> l = endpoints.computeIfAbsent(key, k -> new ArrayList<>());
+            // One method may list the same route twice.
+            if (!l.contains(at)) l.add(at);
             spelled.computeIfAbsent(key, k -> new TreeSet<>()).add(path);
         }
     }
 
-    private static void injections(String module, List<Item> items, Map<String, Item> byFqn, List<Bean> beans, List<Issue> out) {
+    private static void injections(String module, List<Item> items, Map<String, Item> byFqn, Map<String, Item> notes, List<Bean> beans, List<Issue> out) {
         Map<String, Set<String>> supers = new HashMap<>();
         for (Item i : items) {
             Facts.Type t = i.type;
-            if (t.isAbstract() || t.ann(STEREOTYPES) == null || conditional(t.anns())) continue;
+            if (t.isAbstract() || t.ann(STEREOTYPES) == null || conditional(i, byFqn, notes)) continue;
             List<Facts.Param> points = new ArrayList<>(t.autowiredFields());
             List<Facts.Method> ctors = t.methods().stream().filter(Facts.Method::ctor).toList();
             for (Facts.Method m : t.methods()) {
                 boolean auto = m.anns().stream().anyMatch(a -> a.name().equals("Autowired") || a.name().equals("Bean"));
+                boolean bean = m.anns().stream().anyMatch(a -> a.name().equals("Bean"));
+                // Spring also reads a qualifier on the constructor or setter itself.
+                if (!bean && m.anns().stream().anyMatch(a -> !HARMLESS.contains(a.name()))) continue;
+                // A bean that may not exist injects nothing.
+                if (bean && conditional(marks(m.anns(), i.file, notes))) continue;
                 if (auto || m.ctor() && ctors.size() == 1) points.addAll(m.params());
             }
             if (ctors.isEmpty() && t.ann("RequiredArgsConstructor", "AllArgsConstructor") != null) points.addAll(t.finalFields());
             for (Facts.Param p : points) {
-                if (p.anns().contains("Qualifier") || p.anns().contains("Named") || p.anns().contains("Value")) continue;
+                if (!HARMLESS.containsAll(p.anns())) continue;
                 String want = resolve(p.type(), i.file, byFqn);
                 if (want == null) continue;
                 List<Bean> c = beans.stream().filter(b -> closure(b.fqn, byFqn, supers).contains(want)).toList();
-                if (c.size() < 2 || c.stream().filter(Bean::primary).count() == 1 || c.stream().anyMatch(b -> b.name.equals(p.name()))) continue;
+                if (c.size() < 2 || c.stream().filter(Bean::primary).count() == 1 || c.stream().filter(b -> !b.fallback).count() == 1) continue;
+                if (c.stream().anyMatch(b -> b.names.isEmpty() || b.names.contains(p.name()) || byFqn.get(b.fqn).type.ann("Priority") != null)) continue;
                 List<Issue.Loc> at = new ArrayList<>(List.of(new Issue.Loc(i.path, p.line())));
                 c.forEach(b -> at.add(b.at));
                 String simple = want.substring(want.lastIndexOf('.') + 1);
                 out.add(new Issue(Issue.Kind.INJECTION, module + "i:" + t.fqn() + ":" + p.name() + ":" + want,
                         t.simple() + " injects one " + simple + ", but " + c.size() + " beans match",
                         "Startup fails: \"expected single matching bean but found " + c.size() + "\" (candidates: "
-                                + String.join(", ", c.stream().map(Bean::name).toList()) + "). Mark one @Primary or add a @Qualifier.", at));
+                                + String.join(", ", c.stream().map(Bean::label).toList()) + "). Mark one @Primary or add a @Qualifier.", at));
             }
         }
     }

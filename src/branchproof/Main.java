@@ -5,7 +5,7 @@ import java.nio.file.*;
 import java.util.*;
 
 public final class Main {
-    static final String VERSION = "0.3.0";
+    static final String VERSION = "0.3.1";
     private static final String HELP = """
             branchproof %s - find branches that merge cleanly but break together
 
@@ -25,7 +25,7 @@ public final class Main {
               --prompts <dir>     write one fix instruction per held branch, ready for a coding agent
               --threads <n>       parallel checks (default: number of CPUs, fewer when memory is short)
 
-            exit code: 0 all branches work together, 1 something is held back, 2 could not run
+            exit code: 0 no conflict found, 1 something is held back, 2 could not run
             """.formatted(VERSION);
 
     public static void main(String[] argv) {
